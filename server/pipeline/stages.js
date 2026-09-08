@@ -1,0 +1,301 @@
+// Menjalankan satu tahap pipeline dan menjaga gerbangnya.
+//
+// Aturan yang dipertahankan dari versi awal Rancang: tahap tidak boleh dilompati,
+// dan MEMBUKA kunci sebuah tahap otomatis membuka kunci semua tahap sesudahnya —
+// karena begitu masukan berubah, hasil di bawahnya tidak bisa dipercaya lagi.
+
+import { STAGES, STAGE_BY_ID, refineInstruction, kickoffPrompt } from './prompts.js';
+import { streamTier } from '../llm/router.js';
+import {
+  readDoc,
+  writeDoc,
+  upsertSection,
+  readSection,
+  buildProgress,
+  buildCtx,
+  contextBlock
+} from './documents.js';
+import { all, run, newId, nowIso, tx } from '../db.js';
+import { generateQuestions, questionsOf, interviewProgress, resetInterview, lastRound } from './interview.js';
+
+export { STAGES, STAGE_BY_ID };
+
+/** Metadata tahap yang aman dikirim ke browser (tanpa isi prompt). */
+export const STAGE_META = STAGES.map((s) => ({
+  id: s.id,
+  no: s.no,
+  title: s.title,
+  blurb: s.blurb,
+  mode: s.mode,
+  file: s.file || null,
+  section: s.section || null,
+  needs: s.needs,
+  tier: s.tier
+}));
+
+export function ensureStages(planId) {
+  for (const s of STAGES) {
+    run(
+      'INSERT OR IGNORE INTO plan_stages (plan_id, stage_id, status) VALUES (?, ?, ?)',
+      planId,
+      s.id,
+      'todo'
+    );
+  }
+}
+
+export function stageStates(planId) {
+  const rows = all('SELECT stage_id, status, model, updated_at FROM plan_stages WHERE plan_id = ?', planId);
+  const map = Object.fromEntries(rows.map((r) => [r.stage_id, r]));
+  const out = {};
+  for (const s of STAGES) {
+    const row = map[s.id] || { status: 'todo', model: null, updated_at: null };
+    out[s.id] = {
+      status: row.status,
+      model: row.model,
+      updatedAt: row.updated_at,
+      open: s.needs.every((n) => map[n]?.status === 'locked')
+    };
+  }
+  return out;
+}
+
+export const gateOpen = (planId, stage) => {
+  const states = stageStates(planId);
+  return stage.needs.every((n) => states[n]?.status === 'locked');
+};
+
+function setStage(planId, stageId, patch) {
+  run(
+    'UPDATE plan_stages SET status = COALESCE(?, status), model = COALESCE(?, model), updated_at = ? WHERE plan_id = ? AND stage_id = ?',
+    patch.status ?? null,
+    patch.model ?? null,
+    nowIso(),
+    planId,
+    stageId
+  );
+  run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), planId);
+}
+
+/** Kunci atau buka kunci. Membuka kunci merambat ke seluruh tahap sesudahnya. */
+export function setLock(planId, stageId, locked) {
+  const stage = STAGE_BY_ID[stageId];
+  if (!stage) throw new Error('Tahap tidak dikenal');
+  const states = stageStates(planId);
+
+  if (locked) {
+    if (states[stageId].status === 'todo') throw new Error('Jalankan tahap ini dulu sebelum dikunci');
+    setStage(planId, stageId, { status: 'locked' });
+    return;
+  }
+
+  tx(() => {
+    let reached = false;
+    for (const s of STAGES) {
+      if (s.id === stageId) reached = true;
+      if (reached && states[s.id].status === 'locked') setStage(planId, s.id, { status: 'draft' });
+    }
+  });
+}
+
+/* --------------------------------------------------------------- riwayat */
+
+export function chatHistory(planId, channel) {
+  return all(
+    'SELECT id, role, content, created_at FROM chat_messages WHERE plan_id = ? AND channel = ? ORDER BY created_at',
+    planId,
+    channel
+  );
+}
+
+function addMessage(planId, channel, role, content) {
+  const id = newId();
+  run(
+    'INSERT INTO chat_messages (id, plan_id, channel, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    id,
+    planId,
+    channel,
+    role,
+    content,
+    nowIso()
+  );
+  return id;
+}
+
+function clearChannel(planId, channel) {
+  run('DELETE FROM chat_messages WHERE plan_id = ? AND channel = ?', planId, channel);
+}
+
+/* ----------------------------------------------------- interogasi form */
+
+// Dua putaran sudah cukup. Putaran ketiga hampir selalu menghasilkan pertanyaan
+// yang mengulang, dan setiap putaran membakar satu panggilan model tier reasoning.
+const MAX_ROUNDS = 2;
+
+async function runInterview({ plan, mode, emit, signal, userId, ctx, extra }) {
+  const round = mode === 'continue' ? lastRound(plan.id) + 1 : 1;
+  if (mode === 'run') resetInterview(plan.id);
+
+  emit('start', { stage: 'interrogate', mode, tier: 'reasoning', round });
+
+  // Batas putaran ditegakkan di sini, bukan diserahkan pada kepatuhan model.
+  if (round > MAX_ROUNDS) {
+    addMessage(plan.id, 'interrogate', 'assistant', 'Cukup. Lanjut ke tahap Brief.');
+    setStage(plan.id, 'interrogate', { status: 'draft' });
+    emit('done', {
+      stage: 'interrogate',
+      interview: { done: true, questions: questionsOf(plan.id), progress: interviewProgress(plan.id) },
+      stages: stageStates(plan.id)
+    });
+    return { content: '', model: '' };
+  }
+
+  const result = await generateQuestions({ plan, round, ctx, extra, signal, userId });
+
+  tx(() => {
+    if (result.assumptions.length) {
+      addMessage(
+        plan.id,
+        'interrogate',
+        'assistant',
+        `## Asumsi yang terpaksa kuambil kalau kamu diam\n\n${result.assumptions.map((a) => `- ${a}`).join('\n')}`
+      );
+    }
+    if (result.done) {
+      const gaps = result.gaps.length
+        ? `\n\nLubang yang kuterima sebagai asumsi terbuka:\n\n${result.gaps.map((g) => `- ${g}`).join('\n')}`
+        : '';
+      addMessage(plan.id, 'interrogate', 'assistant', `Cukup. Lanjut ke tahap Brief.${gaps}`);
+    }
+    setStage(plan.id, 'interrogate', { status: 'draft', model: result.model });
+  });
+
+  emit('model', { model: result.model });
+  emit('done', {
+    stage: 'interrogate',
+    model: result.model,
+    interview: { done: result.done, questions: questionsOf(plan.id), progress: interviewProgress(plan.id) },
+    stages: stageStates(plan.id)
+  });
+
+  return { content: '', model: result.model };
+}
+
+/* -------------------------------------------------------------- eksekusi */
+
+// Model kadang membungkus seluruh dokumen dalam pagar kode meski sudah dilarang.
+const unwrapFence = (s) => s.replace(/^```(?:markdown|md)?\s*\n([\s\S]*)\n```\s*$/, '$1').trim();
+
+/**
+ * Jalankan sebuah tahap dan alirkan hasilnya lewat `emit`.
+ * `mode`: 'run' (tulis dari nol) | 'reply' (khusus tahap percakapan) | 'refine' (revisi).
+ */
+export async function runStage({ plan, stageId, mode = 'run', message = '', emit, signal, userId }) {
+  const stage = STAGE_BY_ID[stageId];
+  if (!stage) throw new Error('Tahap tidak dikenal');
+
+  if (!gateOpen(plan.id, stage)) {
+    const missing = stage.needs.map((n) => STAGE_BY_ID[n].title).join(', ');
+    throw new Error(`Tahap "${stage.title}" masih terkunci. Selesaikan dan kunci dulu: ${missing}.`);
+  }
+
+  const ctx = buildCtx(plan);
+  const extra = contextBlock(plan.id);
+
+  // Interogasi mode form punya jalur sendiri: keluarannya JSON terstruktur yang
+  // langsung jadi baris pertanyaan, bukan dokumen markdown, jadi tidak lewat pipa
+  // streaming teks di bawah.
+  if (stageId === 'interrogate' && plan.interview_mode === 'form') {
+    return runInterview({ plan, mode, emit, signal, userId, ctx, extra });
+  }
+
+  let messages;
+
+  if (stage.mode === 'chat') {
+    if (mode === 'reply') {
+      if (!message.trim()) throw new Error('Jawaban masih kosong');
+      addMessage(plan.id, 'interrogate', 'user', message.trim());
+    } else {
+      clearChannel(plan.id, 'interrogate');
+      addMessage(plan.id, 'interrogate', 'user', withExtra(stage.first(ctx), extra));
+    }
+    messages = chatHistory(plan.id, 'interrogate').map(({ role, content }) => ({ role, content }));
+  } else if (mode === 'refine') {
+    if (!message.trim()) throw new Error('Permintaan perubahan masih kosong');
+    const doc = readDoc(plan.id, stage.file);
+    const current = stage.section ? readSection(doc, stage.section) : doc;
+    if (!current) throw new Error('Belum ada dokumen untuk direvisi');
+    messages = [{ role: 'user', content: withExtra(refineInstruction(current, message.trim()), extra) }];
+  } else {
+    messages = [{ role: 'user', content: withExtra(stage.first(ctx), extra) }];
+  }
+
+  emit('start', { stage: stageId, mode, tier: stage.tier });
+
+  let text = '';
+  let usedModel = '';
+  let finish = '';
+
+  for await (const ev of streamTier({
+    tier: stage.tier,
+    system: stage.system,
+    messages,
+    signal,
+    purpose: `stage:${stageId}`,
+    planId: plan.id,
+    userId
+  })) {
+    if (ev.type === 'model') {
+      usedModel = ev.model;
+      emit('model', { model: ev.model });
+    } else if (ev.type === 'delta') {
+      text += ev.text;
+      emit('delta', { t: ev.text });
+    } else if (ev.type === 'reasoning') {
+      emit('reasoning', { t: ev.text });
+    } else if (ev.type === 'restart') {
+      // Model sebelumnya gagal di tengah jalan: penerima harus membuang teks parsial.
+      text = '';
+      usedModel = ev.model;
+      emit('restart', { model: ev.model });
+    } else if (ev.type === 'end') {
+      usedModel = ev.model;
+      finish = ev.finish;
+      if (ev.text) text = ev.text;
+    }
+  }
+
+  const clean = unwrapFence(text);
+  if (!clean) throw new Error('Model mengembalikan jawaban kosong. Coba jalankan ulang tahap ini.');
+
+  tx(() => {
+    if (stage.mode === 'chat') {
+      addMessage(plan.id, 'interrogate', 'assistant', clean);
+    } else if (stage.section) {
+      writeDoc(plan.id, stage.file, upsertSection(readDoc(plan.id, stage.file), stage.section, clean));
+    } else {
+      writeDoc(plan.id, stage.file, clean + '\n');
+    }
+
+    if (stageId === 'tasks') writeDoc(plan.id, 'docs/progress.md', buildProgress(clean));
+    if (stageId === 'agentkit') writeDoc(plan.id, 'docs/05-kickoff.md', kickoffPrompt(plan.name));
+
+    setStage(plan.id, stageId, { status: 'draft', model: usedModel });
+  });
+
+  emit('done', {
+    stage: stageId,
+    file: stage.file || null,
+    content: clean,
+    model: usedModel,
+    truncated: finish === 'length',
+    stages: stageStates(plan.id)
+  });
+
+  return { content: clean, model: usedModel };
+}
+
+/** Sisipkan blok Konteks tanpa mengubah prompt asli di prompts.js. */
+function withExtra(body, extra) {
+  return extra ? `${body}\n\n${extra}` : body;
+}

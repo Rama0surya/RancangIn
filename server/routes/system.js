@@ -1,0 +1,205 @@
+// Health check, statistik langsung, panel admin, dan alur login CLI.
+
+import { CFG } from '../config.js';
+import { json, readJson, badRequest, notFound, clientIp } from '../lib/http.js';
+import { openSse } from '../lib/sse.js';
+import { get, all, run, newId, nowIso } from '../db.js';
+import { requireUser, requireAdmin, createCliToken, assertRateLimit } from '../auth.js';
+import { catalogInfo, tierReport, usageSummary, refreshCatalog } from '../llm/router.js';
+import { workspacesOf } from '../store.js';
+
+const STARTED = Date.now();
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // tanpa huruf/angka yang mirip
+
+const userCode = () => {
+  const pick = (n) => Array.from({ length: n }, () => CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)]).join('');
+  return `${pick(4)}-${pick(4)}`;
+};
+
+function liveStats() {
+  return get(`SELECT
+      (SELECT COUNT(*) FROM users) AS users,
+      (SELECT COUNT(*) FROM plans) AS plans,
+      (SELECT COUNT(*) FROM tasks) AS tasks,
+      (SELECT COUNT(*) FROM tasks WHERE status = 'done') AS tasks_done,
+      (SELECT COUNT(*) FROM documents WHERE content <> '') AS docs`);
+}
+
+export function register(router) {
+  /* --------------------------------------------------------------- health */
+
+  router.get('/api/health', async (req, res) => {
+    let dbOk = true;
+    let dbError = '';
+    try {
+      get('SELECT 1 AS x');
+    } catch (err) {
+      dbOk = false;
+      dbError = err.message;
+    }
+
+    const catalog = catalogInfo();
+    const tiers = tierReport();
+    const tierReady = Object.fromEntries(
+      Object.entries(tiers).map(([t, models]) => [t, models.filter((m) => m.inCatalog !== false && !m.cooling).length])
+    );
+
+    const llmOk = Boolean(CFG.apiKey) && Object.values(tierReady).every((n) => n > 0);
+    const ok = dbOk && llmOk && !CFG.problems.length;
+
+    json(res, ok ? 200 : 503, {
+      ok,
+      uptimeSeconds: Math.round((Date.now() - STARTED) / 1000),
+      db: { ok: dbOk, error: dbError, path: CFG.dbPath },
+      llm: {
+        ok: llmOk,
+        gateway: CFG.baseUrl,
+        keyPresent: Boolean(CFG.apiKey),
+        catalog,
+        tierReady
+      },
+      problems: CFG.problems
+    });
+  });
+
+  router.get('/api/config', (req, res) => {
+    json(res, 200, {
+      appUrl: CFG.appUrl,
+      allowSignup: CFG.allowSignup,
+      tiers: Object.fromEntries(Object.entries(CFG.chains).map(([t, c]) => [t, c[0]])),
+      problems: CFG.problems
+    });
+  });
+
+  /* -------------------------------------------------------------- statistik */
+
+  router.get('/api/stats', (req, res) => json(res, 200, liveStats()));
+
+  // Penghitung hidup di halaman depan, seperti aplikasi rujukan.
+  router.get('/api/stats-stream', (req, res) => {
+    const sse = openSse(req, res);
+    const push = () => sse.emit('stats', liveStats());
+    push();
+    const timer = setInterval(() => {
+      if (sse.closed) return clearInterval(timer);
+      push();
+    }, 10000);
+    timer.unref?.();
+    sse.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  });
+
+  /* ------------------------------------------------------------------ admin */
+
+  router.get('/api/admin/overview', (req, res, { url }) => {
+    requireAdmin(req);
+    const since = url.searchParams.get('since') || null;
+
+    json(res, 200, {
+      stats: liveStats(),
+      users: all(
+        `SELECT u.id, u.email, u.name, u.role, u.created_at,
+                (SELECT COUNT(*) FROM plans p JOIN workspace_members m ON m.workspace_id = p.workspace_id
+                  WHERE m.user_id = u.id) AS plan_count
+         FROM users u ORDER BY u.created_at`
+      ),
+      usage: usageSummary({ sinceIso: since }),
+      tiers: tierReport(),
+      catalog: catalogInfo(),
+      recentPlans: all(
+        `SELECT p.id, p.name, p.updated_at, w.name AS workspace
+         FROM plans p JOIN workspaces w ON w.id = p.workspace_id
+         ORDER BY p.updated_at DESC LIMIT 20`
+      )
+    });
+  });
+
+  router.post('/api/admin/refresh-catalog', async (req, res) => {
+    requireAdmin(req);
+    await refreshCatalog({ force: true });
+    json(res, 200, { catalog: catalogInfo(), tiers: tierReport() });
+  });
+
+  router.get('/api/usage', (req, res, { url }) => {
+    const user = requireUser(req);
+    const planId = url.searchParams.get('planId');
+    json(res, 200, usageSummary({ planId, sinceIso: url.searchParams.get('since') }));
+  });
+
+  /* -------------------------------------------------------------- login CLI */
+
+  /**
+   * Alur device-code. CLI meminta kode, pengguna menyetujuinya di browser pada
+   * halaman /cli-auth, lalu CLI menjemput tokennya. Token tidak pernah lewat
+   * argumen terminal atau riwayat shell.
+   */
+  router.post('/api/cli/device', async (req, res) => {
+    assertRateLimit(`cli-device:${clientIp(req)}`, { max: 10, windowMs: 300000 });
+
+    const code = newId(32);
+    const uc = userCode();
+    run(
+      'INSERT INTO cli_pending (code, user_code, approved, created_at, expires_at) VALUES (?, ?, 0, ?, ?)',
+      code,
+      uc,
+      nowIso(),
+      new Date(Date.now() + 600000).toISOString()
+    );
+
+    json(res, 201, {
+      deviceCode: code,
+      userCode: uc,
+      verifyUrl: `${CFG.appUrl || ''}/cli-auth`,
+      expiresInSeconds: 600,
+      intervalSeconds: 3
+    });
+  });
+
+  router.post('/api/cli/poll', async (req, res) => {
+    const { deviceCode } = await readJson(req);
+    const row = get('SELECT * FROM cli_pending WHERE code = ?', deviceCode);
+
+    if (!row) throw notFound('Kode tidak dikenal atau sudah dipakai');
+    if (new Date(row.expires_at).getTime() < Date.now()) {
+      run('DELETE FROM cli_pending WHERE code = ?', deviceCode);
+      throw badRequest('Kode sudah kedaluwarsa, ulangi login');
+    }
+    if (!row.approved) return json(res, 200, { status: 'menunggu' });
+
+    run('DELETE FROM cli_pending WHERE code = ?', deviceCode);
+    json(res, 200, { status: 'disetujui', token: row.token });
+  });
+
+  // Dipanggil dari halaman /cli-auth oleh pengguna yang sudah masuk.
+  router.post('/api/cli/approve', async (req, res) => {
+    const user = requireUser(req);
+    const { userCode: uc, name } = await readJson(req);
+
+    const row = get('SELECT * FROM cli_pending WHERE user_code = ?', String(uc || '').trim().toUpperCase());
+    if (!row) throw notFound('Kode tidak ditemukan. Periksa lagi yang tampil di terminal.');
+    if (new Date(row.expires_at).getTime() < Date.now()) throw badRequest('Kode sudah kedaluwarsa');
+    if (row.approved) throw badRequest('Kode itu sudah dipakai');
+
+    const token = createCliToken(user.id, name || 'CLI');
+    run('UPDATE cli_pending SET approved = 1, token = ? WHERE code = ?', token, row.code);
+    json(res, 200, { ok: true });
+  });
+
+  /** Ringkasan semua plan yang bisa diakses pemakai token. Dipakai `rancang plans`. */
+  router.get('/api/cli/plans', (req, res) => {
+    const user = requireUser(req);
+    const ids = workspacesOf(user.id).map((w) => w.id);
+    if (!ids.length) return json(res, 200, { plans: [] });
+
+    const marks = ids.map(() => '?').join(',');
+    json(res, 200, {
+      plans: all(
+        `SELECT p.id, p.name, p.updated_at, w.name AS workspace,
+           (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS task_count,
+           (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id AND t.status = 'done') AS task_done
+         FROM plans p JOIN workspaces w ON w.id = p.workspace_id
+         WHERE p.workspace_id IN (${marks}) ORDER BY p.updated_at DESC`,
+        ...ids
+      )
+    });
+  });
+}

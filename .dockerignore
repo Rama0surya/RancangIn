@@ -1,0 +1,32 @@
+# Konteks build dijaga tetap kecil: node_modules dan hasil build lama adalah
+# penyumbang terbesar, dan .env tidak boleh ikut masuk ke image sama sekali.
+
+node_modules
+web/node_modules
+web/dist
+
+data
+*.db
+*.db-wal
+*.db-shm
+
+.env
+.env.*
+!.env.example
+
+.git
+.gitignore
+.github
+
+npm-debug.log*
+*.log
+
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# Berkas rujukan dan catatan pengembangan
+prompts.js
+public
+rancang-README.md

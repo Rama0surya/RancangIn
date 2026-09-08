@@ -1,0 +1,14 @@
+.env
+data/
+node_modules/
+web/dist/
+docker-compose.override.yml
+
+# Ditulis `rancang pull` di repo tujuan, bukan di repo ini
+.rancang.json
+
+*.log
+.DS_Store
+Thumbs.db
+
+README.md1

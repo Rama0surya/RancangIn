@@ -1,0 +1,217 @@
+// Rute workspace dan plan: CRUD, eksekusi tahap (SSE), dokumen, ekspor, berbagi.
+
+import { json, buffer, readJson, badRequest, notFound } from '../lib/http.js';
+import { openSse } from '../lib/sse.js';
+import { zipFiles } from '../lib/zip.js';
+import { requireUser } from '../auth.js';
+import {
+  workspacesOf,
+  createWorkspace,
+  assertWorkspace,
+  workspaceMembers,
+  defaultWorkspace,
+  createPlan,
+  planFor,
+  planBySlug,
+  plansIn,
+  deletePlan,
+  setShare,
+  publicPlan,
+  featuresOf,
+  tasksOf,
+  subfeaturesForPlan
+} from '../store.js';
+import { STAGE_META, STAGE_BY_ID, runStage, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
+import { readDoc, writeDoc, isAllowedFile, listDocs, ALLOWED_FILES } from '../pipeline/documents.js';
+import { run, nowIso } from '../db.js';
+
+export function register(router) {
+  /* ------------------------------------------------------------ workspace */
+
+  router.get('/api/workspaces', (req, res) => {
+    const user = requireUser(req);
+    json(res, 200, { workspaces: workspacesOf(user.id) });
+  });
+
+  router.post('/api/workspaces', async (req, res) => {
+    const user = requireUser(req);
+    const { name } = await readJson(req);
+    json(res, 201, { workspace: createWorkspace(user.id, name) });
+  });
+
+  router.get('/api/workspaces/:id/members', (req, res, { params }) => {
+    const user = requireUser(req);
+    assertWorkspace(user, params.id);
+    json(res, 200, { members: workspaceMembers(params.id) });
+  });
+
+  /* ----------------------------------------------------------------- plan */
+
+  router.get('/api/plans', (req, res, { url }) => {
+    const user = requireUser(req);
+    const wsId = url.searchParams.get('workspaceId');
+    const ws = wsId ? assertWorkspace(user, wsId) : defaultWorkspace(user.id);
+    json(res, 200, {
+      workspace: { id: ws.id, name: ws.name, slug: ws.slug },
+      plans: plansIn(ws.id).map((p) => ({
+        id: p.id,
+        name: p.name,
+        idea: p.idea,
+        updatedAt: p.updated_at,
+        createdAt: p.created_at,
+        shareSlug: p.share_slug,
+        lockedStages: p.locked_count,
+        totalStages: STAGE_META.length,
+        taskCount: p.task_count,
+        taskDone: p.task_done
+      }))
+    });
+  });
+
+  router.post('/api/plans', async (req, res) => {
+    const user = requireUser(req);
+    const { name, idea, workspaceId, interviewMode, stackNote } = await readJson(req);
+    const plan = createPlan({ user, workspaceId, name, idea, interviewMode, stackNote });
+    json(res, 201, { plan: publicPlan(plan) });
+  });
+
+  router.get('/api/plans/:id', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    json(res, 200, {
+      plan: publicPlan(plan),
+      stageMeta: STAGE_META,
+      interrogation: chatHistory(plan.id, 'interrogate')
+    });
+  });
+
+  router.patch('/api/plans/:id', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { name, idea } = await readJson(req);
+    run(
+      'UPDATE plans SET name = COALESCE(?, name), idea = COALESCE(?, idea), updated_at = ? WHERE id = ?',
+      name?.trim() || null,
+      idea?.trim() || null,
+      nowIso(),
+      plan.id
+    );
+    json(res, 200, { plan: publicPlan(planFor(user, plan.id)) });
+  });
+
+  router.del('/api/plans/:id', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    deletePlan(plan.id);
+    json(res, 200, { ok: true });
+  });
+
+  /* ---------------------------------------------------------- jalankan tahap */
+
+  // SSE: potongan jawaban model diteruskan apa adanya ke browser.
+  router.post('/api/plans/:id/run', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { stage, mode, message } = await readJson(req);
+
+    if (!STAGE_BY_ID[stage]) throw badRequest('Tahap tidak dikenal');
+
+    const sse = openSse(req, res);
+    try {
+      await runStage({
+        plan,
+        stageId: stage,
+        mode: mode || 'run',
+        message: message || '',
+        emit: sse.emit,
+        signal: sse.signal,
+        userId: user.id
+      });
+    } catch (err) {
+      if (!sse.closed) sse.emit('error', { message: err.message || 'Tahap gagal dijalankan' });
+    } finally {
+      sse.close();
+    }
+  });
+
+  router.post('/api/plans/:id/lock', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { stage, locked } = await readJson(req);
+    setLock(plan.id, stage, Boolean(locked));
+    json(res, 200, { stages: stageStates(plan.id) });
+  });
+
+  /* ------------------------------------------------------------- dokumen */
+
+  router.get('/api/plans/:id/doc', (req, res, { params, url }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const path = url.searchParams.get('path') || '';
+    if (!isAllowedFile(path)) throw badRequest('File tidak dikenal');
+    json(res, 200, { path, content: readDoc(plan.id, path) });
+  });
+
+  router.put('/api/plans/:id/doc', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { path, content } = await readJson(req);
+    if (!isAllowedFile(path)) throw badRequest('File tidak dikenal');
+    writeDoc(plan.id, path, String(content ?? ''));
+    run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
+    json(res, 200, { ok: true, docs: listDocs(plan.id) });
+  });
+
+  router.get('/api/plans/:id/export', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+
+    const entries = [];
+    for (const path of ALLOWED_FILES) {
+      const content = readDoc(plan.id, path);
+      if (content.trim()) entries.push({ name: path, data: Buffer.from(content, 'utf8') });
+    }
+    if (!entries.length) throw badRequest('Belum ada dokumen untuk diunduh');
+
+    const safeName = plan.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'plan';
+    buffer(res, 200, zipFiles(entries), {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${safeName}-docs.zip"`
+    });
+  });
+
+  /* --------------------------------------------------------------- berbagi */
+
+  router.post('/api/plans/:id/share', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { enabled } = await readJson(req);
+    json(res, 200, { shareSlug: setShare(plan.id, enabled !== false) });
+  });
+
+  // Terbuka tanpa login: hanya baca, dan hanya kalau pemilik menyalakan berbagi.
+  router.get('/api/share/:slug', (req, res, { params }) => {
+    const plan = planBySlug(params.slug);
+    if (!plan) throw notFound('Tautan berbagi tidak berlaku');
+
+    const docs = {};
+    for (const path of ALLOWED_FILES) {
+      const content = readDoc(plan.id, path);
+      if (content.trim()) docs[path] = content;
+    }
+
+    json(res, 200, {
+      plan: {
+        name: plan.name,
+        idea: plan.idea,
+        updatedAt: plan.updated_at,
+        stages: stageStates(plan.id)
+      },
+      docs,
+      features: featuresOf(plan.id),
+      subfeatures: subfeaturesForPlan(plan.id),
+      tasks: tasksOf(plan.id),
+      stageMeta: STAGE_META
+    });
+  });
+}

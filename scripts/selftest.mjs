@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+// Uji mandiri untuk bagian yang murni logika: tidak menyentuh jaringan, tidak
+// memanggil model, tidak butuh server hidup. Jalankan: node scripts/selftest.mjs
+
+import { extractJson, extractJsonArray } from '../server/llm/json.js';
+import { parseSseStream } from '../server/lib/sse.js';
+import { parseFeatures, parseTasks, matchTasksToFeatures } from '../server/pipeline/decompose.js';
+import { upsertSection, readSection, buildProgress, progressFromTasks } from '../server/pipeline/documents.js';
+import { normalizeQuestions } from '../server/pipeline/interview.js';
+
+let pass = 0;
+let fail = 0;
+
+const eq = (a, b) =>
+  JSON.stringify(a) === JSON.stringify(b) ? true : `dapat ${JSON.stringify(a)}, harusnya ${JSON.stringify(b)}`;
+
+async function check(name, fn) {
+  let result;
+  try {
+    result = await fn();
+  } catch (err) {
+    result = err.message;
+  }
+  if (result === true) {
+    pass++;
+    console.log(`  ok    ${name}`);
+  } else {
+    fail++;
+    console.log(`  GAGAL ${name} — ${result}`);
+  }
+}
+
+const head = (s) => console.log(`\n${s}`);
+
+/* ------------------------------------------------------------ json.js */
+
+head('ekstraksi JSON');
+await check('objek polos', () => eq(extractJson('{"a":1}'), { a: 1 }));
+await check('dibungkus fenced markdown', () => eq(extractJson('```json\n{"a":2}\n```'), { a: 2 }));
+await check('ada prolog dan epilog', () =>
+  eq(extractJson('Tentu! Ini hasilnya:\n```json\n{"a":3}\n```\nSemoga membantu.'), { a: 3 }));
+await check('koma menggantung', () => eq(extractJson('{"a":4,}'), { a: 4 }));
+await check('jawaban terpotong diselamatkan', () => eq(extractJson('{"a":5,"b":[1,2'), { a: 5, b: [1, 2] }));
+await check('string berisi kurung tidak mengecoh', () =>
+  eq(extractJson('{"a":"} bukan penutup {"}'), { a: '} bukan penutup {' }));
+await check('escape di dalam string dihormati', () => {
+  const src = JSON.stringify({ a: 'kutip " dan garis ' + String.fromCharCode(92) });
+  return eq(extractJson('teks ' + src), JSON.parse(src));
+});
+await check('array tingkat atas', () => eq(extractJson('[1,2,3]'), [1, 2, 3]));
+await check('array dibungkus objek', () => eq(extractJsonArray('{"features":[{"t":1}]}', 'features'), [{ t: 1 }]));
+await check('array dibungkus kunci tak dikenal', () => eq(extractJsonArray('{"apapun":[7]}'), [7]));
+await check('teks tanpa JSON melempar error', () => {
+  try {
+    extractJson('tidak ada json di sini');
+    return 'seharusnya melempar';
+  } catch {
+    return true;
+  }
+});
+
+/* ------------------------------------------------------------- sse.js */
+
+head('parser SSE');
+
+async function collect(chunks) {
+  async function* source() {
+    for (const c of chunks) yield Buffer.from(c, 'utf8');
+  }
+  const out = [];
+  for await (const ev of parseSseStream(source())) out.push(ev);
+  return out;
+}
+
+for (const [name, chunks, want] of [
+  ['event tunggal', ['data: {"n":1}\n\n'], [{ n: 1 }]],
+  ['beberapa event', ['data: {"n":1}\n\ndata: {"n":2}\n\n'], [{ n: 1 }, { n: 2 }]],
+  ['[DONE] dilewati', ['data: {"n":1}\n\ndata: [DONE]\n\n'], [{ n: 1 }]],
+  ['chunk terbelah di tengah', ['data: {"n":', '1}\n\n'], [{ n: 1 }]],
+  ['CRLF', ['data: {"n":1}\r\n\r\n'], [{ n: 1 }]],
+  ['baris komentar heartbeat', [': ping\n\ndata: {"n":1}\n\n'], [{ n: 1 }]],
+  ['ekor tanpa baris kosong penutup', ['data: {"n":9}'], [{ n: 9 }]],
+  ['JSON rusak dilewati', ['data: {rusak\n\ndata: {"n":2}\n\n'], [{ n: 2 }]]
+]) {
+  await check(name, async () => eq(await collect(chunks), want));
+}
+
+/* ------------------------------------------------------- bagian dokumen */
+
+head('bagian di dalam PRD');
+
+await check('sisip bagian baru', () => {
+  const doc = upsertSection('', 'features', '## Fitur\nisi');
+  return readSection(doc, 'features') === '## Fitur\nisi' ? true : `dapat ${JSON.stringify(doc)}`;
+});
+
+await check('menimpa bagian tanpa merusak tetangga', () => {
+  let doc = upsertSection('', 'features', 'FITUR LAMA');
+  doc = upsertSection(doc, 'schema', 'SKEMA');
+  doc = upsertSection(doc, 'features', 'FITUR BARU');
+  return readSection(doc, 'features') === 'FITUR BARU' && readSection(doc, 'schema') === 'SKEMA'
+    ? true
+    : `features=${readSection(doc, 'features')} schema=${readSection(doc, 'schema')}`;
+});
+
+/* ------------------------------------------------------ pengurai fitur */
+
+head('pengurai fitur dari PRD');
+
+const PRD = upsertSection(
+  '',
+  'features',
+  `## Fitur
+
+### Manajemen Produk
+- **Prioritas:** MUST
+- **Kemampuan konkret:**
+  - pengguna bisa menambah produk dengan nama, harga, stok, dan satu gambar
+  - pengguna bisa mengubah harga produk yang sudah ada
+- **Di luar cakupan fitur ini:**
+  - impor massal dari CSV
+
+### Laporan Harian
+- **Prioritas:** SHOULD
+- **Kemampuan konkret:**
+  - kasir bisa melihat total penjualan hari ini
+- **Di luar cakupan fitur ini:**
+  - ekspor PDF
+
+### Fitur yang kupotong
+- Program loyalitas, karena melanggar non-goals.`
+);
+
+const features = parseFeatures(PRD);
+
+await check('jumlah fitur benar, bagian "kupotong" dibuang', () =>
+  features.length === 2 ? true : `dapat ${features.length} fitur: ${features.map((f) => f.title).join(', ')}`);
+await check('judul terbaca', () => eq(features.map((f) => f.title), ['Manajemen Produk', 'Laporan Harian']));
+await check('prioritas terbaca', () => eq(features.map((f) => f.priority), ['MUST', 'SHOULD']));
+await check('kemampuan konkret jadi ringkasan', () =>
+  features[0].summary.includes('menambah produk') && features[0].summary.includes('mengubah harga')
+    ? true
+    : `dapat ${JSON.stringify(features[0].summary)}`);
+await check('di luar cakupan terbaca', () => eq(features[0].outOfScope, ['impor massal dari CSV']));
+
+/* ------------------------------------------------------- pengurai task */
+
+head('pengurai task dari markdown');
+
+const TASKS_MD = `# Task
+
+## T-01 — Setup proyek dan skema database
+- **Deskripsi:** Menyiapkan struktur folder dan migrasi awal.
+- **File yang disentuh:** package.json, server/db.js
+- **Bergantung pada:** —
+- **Acceptance criteria:**
+  - perintah npm start menyalakan server di port 3000
+  - tabel produk ada setelah migrasi dijalankan
+
+## T-02 — Endpoint tambah produk
+- **Deskripsi:** Membuat POST /api/produk.
+- **File yang disentuh:**
+  - server/routes/produk.js
+  - server/db.js
+- **Bergantung pada:** T-01
+- **Acceptance criteria:**
+  - POST /api/produk dengan body kosong mengembalikan 400
+`;
+
+const tasks = parseTasks(TASKS_MD);
+
+await check('dua task terbaca', () => (tasks.length === 2 ? true : `dapat ${tasks.length}`));
+await check('kode dan judul', () =>
+  eq(tasks.map((t) => [t.code, t.title]), [
+    ['T-01', 'Setup proyek dan skema database'],
+    ['T-02', 'Endpoint tambah produk']
+  ]));
+await check('deskripsi terbaca', () =>
+  tasks[0].description === 'Menyiapkan struktur folder dan migrasi awal.' ? true : `dapat ${tasks[0].description}`);
+await check('file inline dipisah koma', () => eq(tasks[0].files, ['package.json', 'server/db.js']));
+await check('file sebagai butir daftar', () => eq(tasks[1].files, ['server/routes/produk.js', 'server/db.js']));
+await check('dependensi kosong jadi array kosong', () => eq(tasks[0].deps, []));
+await check('dependensi terbaca', () => eq(tasks[1].deps, ['T-01']));
+await check('acceptance criteria terbaca', () => (tasks[0].acceptance.length === 2 ? true : `dapat ${tasks[0].acceptance.length}`));
+await check('acceptance tidak bocor ke task berikutnya', () =>
+  tasks[1].acceptance.length === 1 ? true : `dapat ${JSON.stringify(tasks[1].acceptance)}`);
+
+await check('task dicocokkan ke fitur yang tepat', () => {
+  const matched = matchTasksToFeatures(
+    [{ code: 'T-02', title: 'Endpoint tambah produk', description: 'Membuat POST /api/produk.' }],
+    features
+  );
+  return matched[0].featureTitle === 'Manajemen Produk' ? true : `dapat ${matched[0].featureTitle}`;
+});
+
+// Task infrastruktur tidak dimiliki fitur mana pun. Memaksanya masuk ke fitur
+// terdekat membuat papan Kanban dan roadmap menampilkan kaitan yang tidak benar.
+await check('task infrastruktur tidak dipaksa masuk fitur', () => {
+  const matched = matchTasksToFeatures(
+    [
+      { code: 'T-01', title: 'Setup backend project dengan Express dan PostgreSQL', description: 'Menyiapkan struktur folder.' },
+      { code: 'T-09', title: 'Setup frontend project dengan React dan Vite', description: 'Inisialisasi aplikasi.' }
+    ],
+    features
+  );
+  const attached = matched.filter((t) => t.featureTitle);
+  return attached.length === 0 ? true : `tertaut ke ${attached.map((t) => t.featureTitle).join(', ')}`;
+});
+
+await check('satu kata umum yang kebetulan sama tidak cukup', () => {
+  const matched = matchTasksToFeatures(
+    [{ code: 'T-20', title: 'Konfigurasi CI dan deployment', description: 'Pipeline build harian.' }],
+    features
+  );
+  return matched[0].featureTitle === null ? true : `dapat ${matched[0].featureTitle}`;
+});
+
+/* ---------------------------------------------------------- progress.md */
+
+head('progress.md');
+
+await check('checklist dibuat dari markdown task', () => {
+  const p = buildProgress(TASKS_MD);
+  return p.includes('- [ ] T-01 Setup proyek') && p.includes('- [ ] T-02 Endpoint') ? true : p;
+});
+
+await check('checklist mengikuti status di database', () => {
+  const p = progressFromTasks([
+    { code: 'T-01', title: 'Setup', status: 'done' },
+    { code: 'T-02', title: 'Endpoint', status: 'doing' },
+    { code: 'T-03', title: 'Gagal', status: 'failed' }
+  ]);
+  return p.includes('- [x] T-01') && p.includes('dikerjakan') && p.includes('gagal') ? true : p;
+});
+
+/* ------------------------------------------- pertanyaan interogasi form */
+
+head('pengurai pertanyaan interogasi');
+
+const q = (o) => ({ question: 'Pertanyaan?', kind: 'text', options: [], required: true, ...o });
+
+await check('bentuk tak dikenal jadi teks terbuka', () =>
+  eq(normalizeQuestions([q({ kind: 'dropdown', options: ['a', 'b'] })])[0].kind, 'text'));
+
+// Pilihan tanpa opsi tidak bisa diklik sama sekali, jadi diturunkan jadi isian teks
+// daripada merender kotak kosong.
+await check('pilihan tanpa opsi diturunkan jadi teks', () =>
+  eq(normalizeQuestions([q({ kind: 'single', options: [] })])[0].kind, 'text'));
+
+await check('opsi pada pertanyaan terbuka dibuang', () =>
+  eq(normalizeQuestions([q({ kind: 'text', options: ['a', 'b'] })])[0].options, []));
+
+// Antarmuka sudah menyediakan kolom "Lainnya"; kalau model menuliskannya juga,
+// pengguna melihat dua jalan untuk hal yang sama.
+await check('opsi "Lainnya" dari model dibuang', () =>
+  eq(normalizeQuestions([q({ kind: 'single', options: ['Ya', 'Lainnya', 'Tidak'] })])[0].options, ['Ya', 'Tidak']));
+
+await check('pertanyaan kosong dibuang', () =>
+  eq(normalizeQuestions([q({ question: '   ' }), q({ question: 'Nyata?' })]).length, 1));
+
+await check('putaran 1: tepat 5 wajib', () =>
+  eq(normalizeQuestions(Array.from({ length: 9 }, () => q({})), 1).filter((x) => x.required).length, 5));
+
+// Kelebihan pertanyaan wajib tetap berguna, hanya tidak boleh menghalangi.
+await check('putaran 1: kelebihan wajib diturunkan jadi opsional', () =>
+  eq(normalizeQuestions(Array.from({ length: 9 }, () => q({})), 1).filter((x) => !x.required).length, 4));
+
+// Terukur di lapangan: pada putaran susulan model pernah mengembalikan 5 pertanyaan
+// padahal diminta maksimal 4. Batasnya ditegakkan kode, bukan kepatuhan model.
+await check('putaran susulan: maksimal 4 dan semuanya wajib', () => {
+  const out = normalizeQuestions(Array.from({ length: 8 }, () => q({})), 2);
+  return out.length === 4 && out.every((x) => x.required) ? true : `dapat ${out.length} pertanyaan`;
+});
+
+console.log(`\n${pass} lolos, ${fail} gagal\n`);
+process.exit(fail ? 1 : 0);
