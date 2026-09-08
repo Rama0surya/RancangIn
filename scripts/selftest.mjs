@@ -7,6 +7,7 @@ import { parseSseStream } from '../server/lib/sse.js';
 import { parseFeatures, parseTasks, matchTasksToFeatures } from '../server/pipeline/decompose.js';
 import { upsertSection, readSection, buildProgress, progressFromTasks } from '../server/pipeline/documents.js';
 import { normalizeQuestions } from '../server/pipeline/interview.js';
+import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
 
 let pass = 0;
 let fail = 0;
@@ -270,6 +271,47 @@ await check('putaran 1: kelebihan wajib diturunkan jadi opsional', () =>
 await check('putaran susulan: maksimal 4 dan semuanya wajib', () => {
   const out = normalizeQuestions(Array.from({ length: 8 }, () => q({})), 2);
   return out.length === 4 && out.every((x) => x.required) ? true : `dapat ${out.length} pertanyaan`;
+});
+
+/* ------------------------------------- pembacaan bagian di sisi KLIEN */
+
+// Server menulis bagian PRD (documents.js) dan klien membacanya (web/src/lib/doc.js).
+// Keduanya implementasi terpisah dari aturan yang sama, dan dulu hanya sisi server
+// yang diuji — akibatnya pengurai klien pernah rusak diam-diam berbulan tanpa
+// ketahuan: `[\s\S]` ditulis di dalam template literal menciut jadi `[sS]`,
+// sehingga tahap Fitur sampai Kontrak selalu terlihat "belum dijalankan" padahal
+// dokumennya sudah tersimpan. Uji di bawah menjaga kedua sisi tetap sepakat.
+
+head('pembacaan bagian PRD di sisi klien');
+
+const CLIENT_ISI = ['## Fitur', '', '### Input Pesanan', '- Prioritas: MUST'].join('\n');
+const clientDoc = upsertSection('', 'features', CLIENT_ISI);
+
+await check('klien membaca bagian yang ditulis server', () =>
+  eq(clientExtractSection(clientDoc, 'features'), CLIENT_ISI));
+
+await check('klien dan server membaca isi yang sama persis', () =>
+  eq(clientExtractSection(clientDoc, 'features'), readSection(clientDoc, 'features')));
+
+await check('bagian yang belum ada mengembalikan kosong', () =>
+  eq(clientExtractSection(clientDoc, 'schema'), ''));
+
+await check('tanpa nama bagian mengembalikan dokumen utuh', () =>
+  eq(clientExtractSection('apa adanya', ''), 'apa adanya'));
+
+// Beberapa bagian dalam satu berkas: pembacaan tidak boleh melebar ke tetangga.
+await check('bagian bertetangga tidak saling tercampur', () => {
+  let d = upsertSection('', 'features', 'ISI FITUR');
+  d = upsertSection(d, 'schema', 'ISI SKEMA');
+  return clientExtractSection(d, 'features') === 'ISI FITUR' && clientExtractSection(d, 'schema') === 'ISI SKEMA'
+    ? true
+    : `features=${clientExtractSection(d, 'features')} schema=${clientExtractSection(d, 'schema')}`;
+});
+
+// Isi PRD nyata penuh tanda baca dan baris baru — bukan cuma huruf.
+await check('isi dengan tanda baca dan baris baru terbaca utuh', () => {
+  const isi = ['Baris 1: 100% (a-b) [c] {d}', '', 'Baris 2 — tanda pisah.'].join('\n');
+  return eq(clientExtractSection(upsertSection('', 'flows', isi), 'flows'), isi);
 });
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);

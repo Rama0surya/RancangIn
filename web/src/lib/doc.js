@@ -4,11 +4,29 @@
 const START = (s) => `<!-- rancang:${s} -->`;
 const END = (s) => `<!-- /rancang:${s} -->`;
 
+/**
+ * Ambil isi satu bagian PRD di antara penanda komentarnya.
+ *
+ * Sengaja memakai indexOf, bukan RegExp yang dirakit dari template literal.
+ * Versi sebelumnya menulis `[\s\S]` di dalam template literal — dan di sana
+ * `\s` bukan escape yang sah, jadi JavaScript menciutkannya jadi `[sS]`.
+ * Regexnya lalu hanya cocok dengan huruf s dan S, sehingga SELALU mengembalikan
+ * string kosong dan tahap Fitur sampai Kontrak terlihat "belum dijalankan"
+ * padahal dokumennya sudah tersimpan. Pemotongan lewat indeks tidak punya
+ * lapisan escape sama sekali, jadi kesalahan itu tidak bisa terulang.
+ */
 export function extractSection(raw, section) {
   if (!section) return String(raw || '');
-  const re = new RegExp(`${START(section)}([\s\S]*?)${END(section)}`);
-  const m = String(raw || '').match(re);
-  return m ? m[1].trim() : '';
+
+  const text = String(raw || '');
+  const open = text.indexOf(START(section));
+  if (open === -1) return '';
+
+  const from = open + START(section).length;
+  const close = text.indexOf(END(section), from);
+  if (close === -1) return '';
+
+  return text.slice(from, close).trim();
 }
 
 export const stripMarkers = (s) => String(s || '').replace(/<!-- \/?rancang:[a-z]+ -->\n?/g, '');
