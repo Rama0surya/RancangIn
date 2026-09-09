@@ -96,13 +96,16 @@ async function runStage(planId, stage, { mode = 'run', message = '' } = {}) {
 
 console.log(`Smoke test terhadap ${BASE}`);
 
-head('kesehatan');
+// Rincian /api/health hanya diberikan ke pemanggil yang sudah masuk, jadi
+// pemeriksaan pertama di sini sengaja hanya menyentuh kesimpulannya. Rinciannya
+// diperiksa setelah akun uji dibuat, di bagian bawah.
+head('server hidup');
 try {
-  const h = await fetch(`${BASE}/api/health`).then((r) => r.json());
-  if (h.db?.ok) ok('database siap');
-  else bad(`database bermasalah: ${h.db?.error}`);
-  if (h.llm?.keyPresent) ok(`gateway ${h.llm.gateway}`);
-  else bad('LLM_API_KEY kosong');
+  const res = await fetch(`${BASE}/api/health`);
+  const h = await res.json();
+  if (typeof h.ok === 'boolean') ok(`server menjawab (ok: ${h.ok}, HTTP ${res.status})`);
+  else bad('jawaban /api/health tidak dikenali');
+  if (h.llm || h.db) bad('/api/health membocorkan rincian ke pemanggil anonim');
 } catch (err) {
   bad(`tidak bisa menghubungi server — ${err.message}`);
   process.exit(1);
@@ -126,6 +129,17 @@ try {
 } catch (err) {
   bad(err.message);
   process.exit(1);
+}
+
+head('kesehatan');
+try {
+  const h = await api('GET', '/api/health');
+  if (h.db?.ok) ok('database siap');
+  else bad(`database bermasalah: ${h.db?.error}`);
+  if (h.llm?.keyPresent) ok(`gateway ${h.llm.gateway}`);
+  else bad('LLM_API_KEY kosong');
+} catch (err) {
+  bad(`kesehatan tidak terbaca — ${err.message}`);
 }
 
 head('plan');

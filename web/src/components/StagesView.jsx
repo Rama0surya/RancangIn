@@ -134,7 +134,7 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
   const run = useCallback(
     (mode, message) => {
       setError('');
-      setStream({ text: '', model: '', running: true });
+      setStream({ text: '', thinking: '', model: '', running: true });
 
       cancelRef.current = streamPost(
         `/api/plans/${plan.id}/run`,
@@ -153,9 +153,14 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
               duration: 8000
             }),
           delta: (d) => setStream((s) => ({ ...s, text: s.text + d.t })),
+          // Model tier reasoning menuliskan pertimbangannya sebelum menulis
+          // dokumen. Tanpa ini layar tampak diam sampai kalimat pertama muncul,
+          // padahal modelnya sedang bekerja — dan tahap seperti Audit bisa
+          // berpikir cukup lama sebelum mengeluarkan satu huruf pun.
+          reasoning: (d) => setStream((s) => ({ ...s, thinking: (s?.thinking || '') + d.t })),
           // Model cadangan mengambil alih: teks parsial dari model sebelumnya dibuang.
           restart: (d) => {
-            setStream({ text: '', model: d.model, running: true });
+            setStream({ text: '', thinking: '', model: d.model, running: true });
             toast.info(`Model dialihkan ke ${d.model}`);
           },
           done: async (d) => {
@@ -481,6 +486,7 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
 
 function StreamBox({ stream, streamEndRef }) {
   if (!stream) return null;
+
   return (
     <div className="card mt-4 p-4">
       {stream.model && (
@@ -488,6 +494,20 @@ function StreamBox({ stream, streamEndRef }) {
           {stream.running ? 'Menulis dengan' : 'Ditulis oleh'} {stream.model}
         </p>
       )}
+
+      {/* Pertimbangan model ditutup secara bawaan: ia berguna kalau hasilnya
+          terasa aneh, tapi bukan yang dicari orang saat membaca hasilnya. */}
+      {stream.thinking && (
+        <details className="mb-3">
+          <summary className="eyebrow inline-flex cursor-pointer list-none items-center py-1 select-none">
+            Proses berpikir model
+          </summary>
+          <div className="stream done mt-1.5 max-h-40 overflow-y-auto !text-[0.72rem] text-muted">
+            {stream.thinking}
+          </div>
+        </details>
+      )}
+
       <div className={cx('stream', !stream.running && 'done')}>{stream.text}</div>
       <div ref={streamEndRef} />
     </div>

@@ -1,0 +1,12 @@
+# Akhir baris dipaksa LF untuk berkas yang dieksekusi di server Linux.
+#
+# Tanpa ini, klon di Windows dengan core.autocrlf=true menghasilkan skrip berakhiran
+# CRLF. Kalau berkas seperti itu disalin ke Ubuntu, bash membacanya sebagai
+# "/usr/bin/env bash\r" dan gagal dengan pesan yang menyesatkan:
+#   bash: ./deploy/backup.sh: /usr/bin/env^M: bad interpreter
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+*.conf      text eol=lf
+
+# Ikon adalah biner: jangan pernah diutak-atik konversi akhir baris.
+*.png binary

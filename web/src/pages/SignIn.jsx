@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '../lib/auth.jsx';
 import { Field, ErrorNote, Spinner } from '../components/ui.jsx';
+import Logo from '../components/Logo.jsx';
 
 export default function SignIn() {
   const { user, loading, config, signIn } = useAuth();
@@ -37,9 +38,7 @@ export default function SignIn() {
     <div className="flex min-h-screen items-center justify-center px-6 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-7 text-center">
-          <span className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-xl bg-accent text-sm font-bold text-on-accent">
-            R
-          </span>
+          <Logo size={38} className="mx-auto mb-3" />
           <h1 className="text-lg font-semibold tracking-tight">Masuk ke Rancang</h1>
           <p className="mt-1 text-sm text-muted">Dari ide jadi PRD, task, dan roadmap.</p>
         </div>

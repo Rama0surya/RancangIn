@@ -1,6 +1,6 @@
 {
   "name": "rancang",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Workbench perencanaan AI coding: dari ide jadi PRD, fitur, task, roadmap, dan aturan agent — siap dieksekusi coding agent.",
   "type": "module",
   "main": "server/index.js",
@@ -11,10 +11,12 @@
     "build:fast": "npm --prefix web run build",
     "web": "npm --prefix web run dev",
     "test": "node scripts/selftest.mjs",
+    "check:api": "node scripts/api-check.mjs",
     "check:llm": "node scripts/llm-check.mjs",
     "check:preflight": "node scripts/preflight.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "check:ui": "node scripts/ui-check.mjs"
+    "check:ui": "node scripts/ui-check.mjs",
+    "icons": "node scripts/make-icons.mjs"
   },
   "engines": {
     "node": ">=24"

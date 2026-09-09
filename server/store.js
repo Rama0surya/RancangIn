@@ -160,13 +160,22 @@ export function setShare(planId, on) {
   return slug;
 }
 
-/** Timpaan model plan. Kolomnya JSON; isi rusak diperlakukan sebagai "ikut global". */
-function parseOverrides(raw) {
+/**
+ * Baca kolom JSON dengan aman.
+ *
+ * Isi kolom-kolom ini memang selalu ditulis aplikasi sendiri lewat
+ * JSON.stringify, jadi seharusnya tidak pernah rusak. Tapi "seharusnya" bukan
+ * jaminan: migrasi manual, pemulihan cadangan yang terpotong, atau galat disk
+ * cukup untuk membuat satu baris tidak terurai — dan tanpa penjaga ini, satu
+ * baris rusak membuat SELURUH papan Kanban membalas 500, bukan cuma kartu itu.
+ */
+function parseJson(raw, fallback) {
   try {
-    const v = JSON.parse(raw || '{}');
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    const v = JSON.parse(raw ?? '');
+    if (Array.isArray(fallback)) return Array.isArray(v) ? v : fallback;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : fallback;
   } catch {
-    return {};
+    return fallback;
   }
 }
 
@@ -179,7 +188,7 @@ export function publicPlan(plan) {
     status: plan.status,
     interviewMode: plan.interview_mode || 'form',
     stackNote: plan.stack_note || '',
-    modelOverrides: parseOverrides(plan.model_overrides),
+    modelOverrides: parseJson(plan.model_overrides, {}),
     shareSlug: plan.share_slug || null,
     createdAt: plan.created_at,
     updatedAt: plan.updated_at,
@@ -309,9 +318,9 @@ const rowToTask = (t) => ({
   code: t.code,
   title: t.title,
   description: t.description,
-  files: JSON.parse(t.files_json || '[]'),
-  deps: JSON.parse(t.deps_json || '[]'),
-  acceptance: JSON.parse(t.acceptance_json || '[]'),
+  files: parseJson(t.files_json, []),
+  deps: parseJson(t.deps_json, []),
+  acceptance: parseJson(t.acceptance_json, []),
   status: t.status,
   note: t.note,
   position: t.position,
@@ -433,7 +442,7 @@ export function logTaskEvent(taskId, kind, payload) {
 
 export const taskEvents = (taskId) =>
   all('SELECT kind, payload_json, created_at FROM task_events WHERE task_id = ? ORDER BY created_at DESC LIMIT 50', taskId).map(
-    (e) => ({ kind: e.kind, payload: JSON.parse(e.payload_json || '{}'), createdAt: e.created_at })
+    (e) => ({ kind: e.kind, payload: parseJson(e.payload_json, {}), createdAt: e.created_at })
   );
 
 /** progress.md selalu mencerminkan status task terbaru, termasuk yang diubah CLI. */

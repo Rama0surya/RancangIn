@@ -67,10 +67,26 @@ export function register(router) {
 
     const llmOk = Boolean(CFG.apiKey) && Object.values(tierReady).every((n) => n > 0);
     const ok = dbOk && llmOk && !CFG.problems.length;
+    const status = ok ? 200 : 503;
+    const uptimeSeconds = Math.round((Date.now() - STARTED) / 1000);
 
-    json(res, ok ? 200 : 503, {
+    // Rinciannya menyebut alamat gateway model dan path basis data. Tidak ada
+    // alasan menyiarkan itu ke siapa pun yang membuka domainnya, sementara
+    // seluruh halaman aplikasi memang sudah di balik login.
+    //
+    // Healthcheck Docker tidak terpengaruh: ia hanya membaca kode status, dan
+    // kode statusnya tetap 200/503 seperti sebelumnya.
+    let viewer = null;
+    try {
+      viewer = requireUser(req);
+    } catch {
+      /* anonim: cukup kesimpulannya */
+    }
+    if (!viewer) return json(res, status, { ok, uptimeSeconds });
+
+    json(res, status, {
       ok,
-      uptimeSeconds: Math.round((Date.now() - STARTED) / 1000),
+      uptimeSeconds,
       db: { ok: dbOk, error: dbError, path: CFG.dbPath },
       llm: {
         ok: llmOk,
@@ -79,18 +95,14 @@ export function register(router) {
         catalog,
         tierReady
       },
-      problems: CFG.problems
+      problems: CFG.problems,
+      warnings: CFG.warnings
     });
   });
 
-  router.get('/api/config', (req, res) => {
-    json(res, 200, {
-      appUrl: CFG.appUrl,
-      allowSignup: CFG.allowSignup,
-      tiers: Object.fromEntries(Object.entries(CFG.chains).map(([t, c]) => [t, c[0]])),
-      problems: CFG.problems
-    });
-  });
+  // Dulu ada /api/config di sini. Dihapus: tidak ada satu pun pemanggilnya —
+  // klien web memakai /api/auth/config — sementara ia menyiarkan nama-nama model
+  // dan seluruh isi CFG.problems ke pengunjung yang belum masuk.
 
   /* ------------------------------------------------------------ pilih model */
 
@@ -147,10 +159,16 @@ export function register(router) {
 
   /* -------------------------------------------------------------- statistik */
 
-  router.get('/api/stats', (req, res) => json(res, 200, liveStats()));
+  // Angka ini hanya tampil di beranda, dan beranda ada di balik login
+  // (App.jsx membungkusnya dengan <Protected>). Jadi tidak ada gunanya terbuka.
+  router.get('/api/stats', (req, res) => {
+    requireUser(req);
+    json(res, 200, liveStats());
+  });
 
   // Penghitung hidup di halaman depan, seperti aplikasi rujukan.
   router.get('/api/stats-stream', (req, res) => {
+    requireUser(req);
     const sse = openSse(req, res);
     const push = () => sse.emit('stats', liveStats());
     push();
@@ -245,6 +263,9 @@ export function register(router) {
 
   // Dipanggil dari halaman /cli-auth oleh pengguna yang sudah masuk.
   router.post('/api/cli/approve', async (req, res) => {
+    // Kode pengguna hanya 8 karakter. Ruang tebakannya besar, tapi menyamakan
+    // penjagaannya dengan /api/cli/device lebih murah daripada mengandalkan itu.
+    assertRateLimit(`cli-approve:${clientIp(req)}`, { max: 20, windowMs: 300000 });
     const user = requireUser(req);
     const { userCode: uc, name } = await readJson(req);
 

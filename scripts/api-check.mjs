@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+// Memeriksa aturan rute terhadap server yang sedang hidup: siapa boleh melihat
+// apa, dan preferensi model mana yang menang atas mana.
+//
+// Berbeda dari selftest.mjs (logika murni) dan smoke.mjs (satu alur panjang dari
+// ide sampai task, membakar kredit model), berkas ini hanya menyentuh rute yang
+// TIDAK memanggil model — jadi murah, cepat, dan aman dijalankan sesering apa pun.
+//
+//   npm run check:api
+//   BASE_URL=http://127.0.0.1:8710 npm run check:api
+//
+// Sebagian pemeriksaan butuh akun admin. Isi RANCANG_ADMIN_EMAIL dan
+// RANCANG_ADMIN_PASSWORD kalau server sudah punya akun; kalau servernya baru,
+// akun pertama yang didaftarkan skrip ini otomatis jadi admin.
+
+const BASE = (process.env.BASE_URL || process.argv[2] || 'http://127.0.0.1:8710').replace(/\/+$/, '');
+const H = { 'content-type': 'application/json', 'x-rancang-client': 'api-check' };
+
+let pass = 0;
+let fail = 0;
+let skip = 0;
+
+const ok = (m) => {
+  pass++;
+  console.log(`  \x1b[32mok\x1b[0m    ${m}`);
+};
+const bad = (m) => {
+  fail++;
+  console.log(`  \x1b[31mGAGAL\x1b[0m ${m}`);
+};
+const skipped = (m) => {
+  skip++;
+  console.log(`  \x1b[33m—\x1b[0m     ${m}`);
+};
+const head = (m) => console.log(`\n\x1b[1m${m}\x1b[0m`);
+
+/** true meloloskan; selain itu dianggap keterangan kegagalan. */
+const check = (name, cond, detail = '') => (cond === true ? ok(name) : bad(`${name} — ${cond === false ? detail : cond}`));
+
+/** Satu sesi = satu wadah cookie sendiri, supaya peran tidak saling tercampur. */
+function session() {
+  let cookie = '';
+  return async function call(method, path, body) {
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: { ...H, ...(cookie ? { cookie } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    for (const c of res.headers.getSetCookie?.() || []) {
+      if (c.startsWith('rancang_session=')) cookie = c.split(';')[0];
+    }
+    const raw = await res.text();
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {
+      data = { raw };
+    }
+    return { status: res.status, data };
+  };
+}
+
+const anon = session();
+const biasa = session();
+const admin = session();
+
+const PW = 'kata-sandi-uji-yang-panjang';
+const stamp = Date.now();
+
+/* ------------------------------------------------------------ persiapan */
+
+const hidup = await anon('GET', '/api/health').catch(() => null);
+if (!hidup || !hidup.data) {
+  console.error(`\nServer tidak menjawab di ${BASE}. Jalankan servernya dulu.\n`);
+  process.exit(1);
+}
+
+const daftar = await biasa('POST', '/api/auth/signup', {
+  email: `apicheck-${stamp}@uji.test`,
+  password: PW,
+  name: 'Pemeriksa',
+  invite: process.env.SIGNUP_INVITE_CODE || undefined
+});
+if (daftar.status !== 201 && daftar.status !== 200) {
+  console.error(`\nTidak bisa membuat akun uji: ${JSON.stringify(daftar.data)}`);
+  console.error('Nyalakan ALLOW_SIGNUP atau isi SIGNUP_INVITE_CODE.\n');
+  process.exit(1);
+}
+const peranBiasa = daftar.data?.user?.role;
+
+// Akun admin: dari environment, atau akun barusan kalau ia kebetulan yang pertama.
+let adaAdmin = false;
+if (process.env.RANCANG_ADMIN_EMAIL && process.env.RANCANG_ADMIN_PASSWORD) {
+  const masuk = await admin('POST', '/api/auth/login', {
+    email: process.env.RANCANG_ADMIN_EMAIL,
+    password: process.env.RANCANG_ADMIN_PASSWORD
+  });
+  adaAdmin = masuk.status === 200 && masuk.data?.user?.role === 'admin';
+  if (!adaAdmin) console.log(`  (RANCANG_ADMIN_* tidak bisa dipakai: ${JSON.stringify(masuk.data)})`);
+} else if (peranBiasa === 'admin') {
+  await admin('POST', '/api/auth/login', { email: `apicheck-${stamp}@uji.test`, password: PW });
+  adaAdmin = true;
+}
+
+/* ------------------------------------------------- endpoint yang terbuka */
+
+head('apa yang terlihat tanpa masuk');
+
+const h = await anon('GET', '/api/health');
+check('/api/health menjawab', h.status === 200 || h.status === 503, `status ${h.status}`);
+check('kesimpulannya tetap terbaca', typeof h.data?.ok === 'boolean', JSON.stringify(h.data));
+
+// Rincian ini menyebut alamat gateway model dan path basis data. Dulu terbuka
+// untuk siapa pun yang membuka domainnya.
+check('alamat gateway model tidak dibocorkan', h.data?.llm === undefined, JSON.stringify(h.data?.llm));
+check('path basis data tidak dibocorkan', h.data?.db === undefined, JSON.stringify(h.data?.db));
+check('daftar masalah konfigurasi tidak dibocorkan', h.data?.problems === undefined);
+
+const st = await anon('GET', '/api/stats');
+check('/api/stats menolak anonim', st.status === 401, `status ${st.status}`);
+
+const cfg = await anon('GET', '/api/config');
+check('/api/config yang tidak terpakai sudah hilang', cfg.status === 404, `status ${cfg.status}`);
+
+// Halaman masuk butuh ini sebelum ada sesi, jadi ia memang harus terbuka.
+const authCfg = await anon('GET', '/api/auth/config');
+check('/api/auth/config tetap terbuka untuk halaman masuk', authCfg.status === 200, `status ${authCfg.status}`);
+check('dan tidak ikut menyebut model', authCfg.data?.tiers === undefined);
+
+const m = await anon('GET', '/api/models');
+check('katalog model menolak anonim', m.status === 401, `status ${m.status}`);
+
+head('setelah masuk');
+
+const h2 = await biasa('GET', '/api/health');
+check('rincian kesehatan terbuka untuk yang sudah masuk', Boolean(h2.data?.llm?.gateway), JSON.stringify(h2.data));
+
+const st2 = await biasa('GET', '/api/stats');
+check('/api/stats terbaca', typeof st2.data?.plans === 'number', JSON.stringify(st2.data));
+
+/* ------------------------------------------------------------- katalog */
+
+head('katalog model dan asal-usul pilihan');
+
+const cat = await biasa('GET', '/api/models');
+check('katalog terbaca', cat.status === 200, JSON.stringify(cat.data).slice(0, 160));
+check('tiga tier dilaporkan', Object.keys(cat.data?.tiers || {}).join(',') === 'reasoning,draft,fast');
+check(
+  'tiap tier menyebut dipakai untuk apa',
+  Object.values(cat.data?.tiers || {}).every((t) => t.use && t.use.length > 10)
+);
+check(
+  'model punya penanda kesehatan',
+  (cat.data?.models || []).every((x) => 'cooling' in x && 'inCatalog' in x && 'provider' in x)
+);
+
+// Penyedia yang kehabisan token akan terisi lagi. Menyembunyikan pilihannya
+// hanya membuat orang mengira modelnya lenyap.
+const mati = (cat.data?.models || []).filter((x) => /^(openai|ds|gc)\//.test(x.model));
+check('provider yang sedang mati tetap terdaftar', mati.length > 0, `dapat ${mati.length}`);
+
+/* -------------------------------------------------------- setelan global */
+
+head('setelan model global (khusus admin)');
+
+const tolak = await biasa('PUT', '/api/settings/models', { models: { draft: 'kr/claude-haiku-4.5' } });
+check('pengguna biasa ditolak', tolak.status === 401 || tolak.status === 403, `status ${tolak.status}`);
+
+let globalSemula = null;
+if (!adaAdmin) {
+  skipped('sisa pemeriksaan admin dilewati — isi RANCANG_ADMIN_EMAIL dan RANCANG_ADMIN_PASSWORD');
+} else {
+  globalSemula = (await admin('GET', '/api/models')).data?.tiers || {};
+
+  const sampah = await admin('PUT', '/api/settings/models', { models: { draft: 'model tidak valid' } });
+  check('nama model bespasi ditolak', sampah.status === 400, `status ${sampah.status}`);
+
+  const pilihan = (cat.data?.models || []).map((x) => x.model).find((x) => x.startsWith('kr/')) || 'kr/claude-haiku-4.5';
+
+  const simpan = await admin('PUT', '/api/settings/models', { models: { draft: pilihan } });
+  check('admin bisa menyimpan', simpan.status === 200, JSON.stringify(simpan.data).slice(0, 160));
+
+  const sesudah = (await admin('GET', '/api/models')).data?.tiers?.draft;
+  check('setelan terbaca kembali', sesudah?.global === pilihan, JSON.stringify(sesudah));
+  check('rantai efektif dipimpin model pilihan', sesudah?.effective === pilihan);
+  check('pilihan tidak terduplikasi di rantai', new Set(sesudah?.chain).size === (sesudah?.chain || []).length);
+  check('cadangan .env tidak hilang', (sesudah?.chain || []).length >= (sesudah?.env || []).length);
+  check('tier lain tidak ikut berubah', (await admin('GET', '/api/models')).data?.tiers?.fast?.global === null);
+}
+
+/* --------------------------------------------------------- timpaan plan */
+
+head('timpaan model per plan');
+
+const buat = await biasa('POST', '/api/plans', {
+  name: `Pemeriksaan rute ${stamp}`,
+  idea: 'Aplikasi kecil untuk memeriksa aturan rute. Tidak pernah dijalankan tahapnya.',
+  interviewMode: 'esai'
+});
+check('plan dibuat', buat.status === 201, JSON.stringify(buat.data).slice(0, 160));
+const planId = buat.data?.plan?.id;
+check('plan baru tanpa timpaan', JSON.stringify(buat.data?.plan?.modelOverrides) === '{}');
+
+if (planId) {
+  const target = (cat.data?.models || []).map((x) => x.model).find((x) => x.startsWith('gemini/')) || 'gemini/gemini-3.8-flash';
+
+  const timpa = await biasa('PATCH', `/api/plans/${planId}`, { modelOverrides: { draft: target } });
+  check('timpaan tersimpan', timpa.data?.plan?.modelOverrides?.draft === target);
+
+  const lihat = await biasa('GET', `/api/models?planId=${planId}`);
+  check('timpaan plan menang', lihat.data?.tiers?.draft?.effective === target, JSON.stringify(lihat.data?.tiers?.draft));
+
+  const buruk = await biasa('PATCH', `/api/plans/${planId}`, { modelOverrides: { draft: 'a b c' } });
+  check('timpaan tidak valid ditolak', buruk.status === 400, `status ${buruk.status}`);
+
+  const hapus = await biasa('PATCH', `/api/plans/${planId}`, { modelOverrides: { draft: null } });
+  check('timpaan bisa dikosongkan', !hapus.data?.plan?.modelOverrides?.draft);
+
+  // Plan orang lain tidak boleh terbaca lewat parameter planId.
+  const orangLain = session();
+  await orangLain('POST', '/api/auth/signup', {
+    email: `apicheck-lain-${stamp}@uji.test`,
+    password: PW,
+    name: 'Orang lain',
+    invite: process.env.SIGNUP_INVITE_CODE || undefined
+  });
+  const curi = await orangLain('GET', `/api/models?planId=${planId}`);
+  check('plan milik orang lain tidak terbaca', curi.status === 403 || curi.status === 404, `status ${curi.status}`);
+
+  await biasa('DELETE', `/api/plans/${planId}`);
+}
+
+/* ------------------------------------------------------------ kembalikan */
+
+if (adaAdmin) {
+  const kembali = Object.fromEntries(Object.entries(globalSemula).map(([t, v]) => [t, v.global]));
+  await admin('PUT', '/api/settings/models', { models: kembali });
+  const cek = (await admin('GET', '/api/models')).data?.tiers?.draft?.global;
+  check('setelan global dikembalikan seperti semula', cek === (globalSemula.draft?.global ?? null), `sekarang ${cek}`);
+}
+
+console.log(`\n${pass} lolos, ${fail} gagal${skip ? `, ${skip} dilewati` : ''}\n`);
+console.log('Catatan: akun uji yang dibuat skrip ini tidak dihapus sendiri — hapus lewat panel Admin kalau mengganggu.\n');
+process.exit(fail ? 1 : 0);

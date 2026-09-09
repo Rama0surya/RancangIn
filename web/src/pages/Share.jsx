@@ -6,6 +6,7 @@ import { DOC_LABEL, TASK_STATUS } from '../lib/doc.js';
 import { relativeTime } from '../lib/format.js';
 import Markdown from '../components/Markdown.jsx';
 import { Spinner, Tabs, StatusDot, FullPageMessage, cx } from '../components/ui.jsx';
+import Logo from '../components/Logo.jsx';
 
 export default function Share() {
   const { slug } = useParams();
@@ -33,9 +34,7 @@ export default function Share() {
       <header className="border-b border-line bg-surface">
         <div className="mx-auto w-full max-w-4xl px-4 py-5">
           <div className="flex items-center gap-2 text-xs text-faint">
-            <span className="grid h-5 w-5 place-items-center rounded bg-accent text-[0.6rem] font-bold text-on-accent">
-              R
-            </span>
+            <Logo size={18} />
             Dibagikan lewat Rancang · hanya baca
           </div>
           <h1 className="mt-2 text-xl font-semibold tracking-tight">{plan.name}</h1>

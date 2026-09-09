@@ -4,9 +4,14 @@
 // Jadi aliran POST dibaca manual dari ReadableStream lewat fetch.
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  // Badan jawaban ikut dibawa, bukan cuma pesannya. /api/health sengaja membalas
+  // 503 saat ada yang bermasalah — dan justru DI SITULAH isinya paling perlu
+  // dibaca. Tanpa ini, halaman Setelan kehilangan seluruh keterangan persis
+  // ketika keterangan itu dibutuhkan.
+  constructor(message, status, data = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -37,7 +42,7 @@ export async function api(method, path, body) {
     data = null;
   }
 
-  if (!res.ok) throw new ApiError(data?.error || `Gagal (HTTP ${res.status})`, res.status);
+  if (!res.ok) throw new ApiError(data?.error || `Gagal (HTTP ${res.status})`, res.status, data);
   return data;
 }
 

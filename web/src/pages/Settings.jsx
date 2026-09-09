@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { KeyRound, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Info, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { get, post, put, del } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import { relativeTime, credits } from '../lib/format.js';
@@ -28,7 +28,19 @@ export default function Settings() {
 
   const tokens = useQuery({ queryKey: ['cli-tokens'], queryFn: () => get('/api/auth/cli-tokens') });
   const usage = useQuery({ queryKey: ['usage'], queryFn: () => get('/api/usage') });
-  const health = useQuery({ queryKey: ['health'], queryFn: () => get('/api/health') });
+  // /api/health membalas 503 kalau ada yang bermasalah, dan itu memang benar —
+  // tapi jawabannya tetap berisi keterangan yang perlu ditampilkan di sini.
+  const health = useQuery({
+    queryKey: ['health'],
+    queryFn: async () => {
+      try {
+        return await get('/api/health');
+      } catch (err) {
+        if (err.data) return err.data;
+        throw err;
+      }
+    }
+  });
   const models = useQuery({ queryKey: ['models'], queryFn: () => get('/api/models') });
 
   const canEditModels = Boolean(models.data?.canEditGlobal);
@@ -131,6 +143,30 @@ export default function Settings() {
           Buat token baru
         </button>
       </Section>
+
+      {/* Hanya muncul kalau memang ada yang perlu dibereskan. Server yang sehat
+          tidak menampilkan bagian ini sama sekali. */}
+      {((health.data?.problems?.length || 0) + (health.data?.warnings?.length || 0) > 0) && (
+        <Section
+          title="Catatan server"
+          description="Dibaca dari konfigurasi saat server dinyalakan. Yang bertanda merah membuat sebagian fitur tidak jalan; yang kuning tetap jalan tapi sebaiknya dibereskan."
+        >
+          <ul className="space-y-2.5">
+            {(health.data.problems || []).map((p) => (
+              <li key={p} className="flex gap-2.5 text-xs leading-relaxed">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0 text-bad" />
+                <span className="text-ink">{p}</span>
+              </li>
+            ))}
+            {(health.data.warnings || []).map((w) => (
+              <li key={w} className="flex gap-2.5 text-xs leading-relaxed">
+                <Info size={14} className="mt-0.5 shrink-0 text-warn" />
+                <span className="text-muted">{w}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <Section
         title="Model yang dipakai"

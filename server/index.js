@@ -41,6 +41,9 @@ const MIME = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  // Peramban menolak manifest yang dilayani sebagai octet-stream, dan
+  // 'X-Content-Type-Options: nosniff' di bawah membuatnya tidak bisa menebak.
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -166,6 +169,7 @@ server.listen(CFG.port, CFG.host, async () => {
   console.log(`  frontend : ${hasBuild ? 'web/dist' : 'BELUM DIBANGUN (jalankan: cd web && npm run build)'}`);
 
   for (const p of CFG.problems) console.warn(`  ! ${p}`);
+  for (const w of CFG.warnings) console.warn(`  ~ ${w}`);
 
   await warmUp();
   const cat = catalogInfo();

@@ -1,5 +1,8 @@
 // Pembantu HTTP tingkat rendah. Tidak ada framework: Node built-in saja.
 
+import { CFG } from '../config.js';
+import { pickClientIp, pickSecure } from './net.js';
+
 export class HttpError extends Error {
   constructor(status, message, detail) {
     super(message);
@@ -101,17 +104,29 @@ export function cookieHeader(name, value, { maxAge, secure, httpOnly = true, sam
   return bits.join('; ');
 }
 
-/** Apakah permintaan sampai lewat HTTPS (langsung atau lewat reverse proxy). */
+/**
+ * Apakah permintaan sampai lewat HTTPS (langsung atau lewat reverse proxy).
+ * Header X-Forwarded-Proto hanya dipercaya kalau TRUST_PROXY diisi.
+ */
 export function isSecureRequest(req) {
-  if (req.socket?.encrypted) return true;
-  const proto = req.headers['x-forwarded-proto'];
-  return typeof proto === 'string' && proto.split(',')[0].trim() === 'https';
+  return pickSecure({
+    encrypted: Boolean(req.socket?.encrypted),
+    forwardedProto: req.headers['x-forwarded-proto'],
+    trustProxy: CFG.trustProxy
+  });
 }
 
+/**
+ * Alamat pemanggil, dipakai sebagai kunci pembatas laju.
+ * Aturan pemilihannya — dan kenapa memilih potongan yang salah pernah membuat
+ * pembatas laju bisa dilewati sepenuhnya — ada di lib/net.js.
+ */
 export function clientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
-  return req.socket?.remoteAddress || 'unknown';
+  return pickClientIp({
+    forwardedFor: req.headers['x-forwarded-for'],
+    socketAddress: req.socket?.remoteAddress,
+    trustProxy: CFG.trustProxy
+  });
 }
 
 /**

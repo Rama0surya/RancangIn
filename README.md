@@ -17,6 +17,24 @@ Rancang memecah proses perencanaan menjadi **10 tahap yang saling bergantung**:
 
 Setiap tahap harus **dikunci sebelum tahap berikutnya berjalan**. Dengan begitu, keputusan penting dibuat secara bertahap dan hasil tahap sebelumnya menjadi fondasi yang jelas untuk tahap berikutnya.
 
+## Memasang
+
+Rancang berjalan sebagai satu container Docker dengan satu volume data. Server-nya tidak
+punya dependensi npm sama sekali, dan seluruh datanya — plan, dokumen, task, akun — ada
+di satu volume, jadi mencadangkannya berarti mencadangkan satu berkas arsip.
+
+```bash
+git clone <url-repositori-kamu> /opt/rancang
+cd /opt/rancang
+cp .env.example .env          # isi LLM_API_KEY, APP_URL, TRUST_PROXY=1
+docker compose run --rm app node scripts/preflight.mjs   # pastikan gateway terjangkau
+docker compose up -d --build
+```
+
+**[DEPLOY.md](DEPLOY.md) berisi panduan lengkapnya**: pemasangan Docker di Ubuntu, nginx
+dan sertifikat, firewall, penutupan pendaftaran, pencadangan terjadwal beserta cara
+memulihkannya, prosedur pembaruan, dan daftar gejala beserta penyebabnya.
+
 ### Dua Cara Berinteraksi
 
 Rancang menyediakan dua mode:

@@ -37,6 +37,12 @@ loadEnvFile(path.join(ROOT, '.env'));
 
 const problems = [];
 
+// Dibedakan dari problems dengan sengaja. `problems` berarti ADA YANG RUSAK dan
+// /api/health membalas 503 — yang di Docker membuat container ditandai unhealthy.
+// `warnings` berarti "jalan, tapi sebaiknya diperbaiki". Menaruh saran di problems
+// pernah membuat container permanen unhealthy hanya karena satu setelan opsional.
+const warnings = [];
+
 const str = (name, fallback = '') => (process.env[name] ?? '').trim() || fallback;
 const int = (name, fallback) => {
   const raw = (process.env[name] ?? '').trim();
@@ -135,8 +141,14 @@ export const CFG = {
   allowSignup: bool('ALLOW_SIGNUP', true),
   inviteCode: str('SIGNUP_INVITE_CODE'),
 
+  // Berapa lapis reverse proxy tepercaya di depan aplikasi. 0 berarti header
+  // X-Forwarded-* diabaikan sepenuhnya — itulah yang benar kalau port aplikasi
+  // langsung dihadapkan ke jaringan. Di belakang nginx, isi 1.
+  trustProxy: int('TRUST_PROXY', 0),
+
   strict: bool('STRICT_ENV', false),
-  problems
+  problems,
+  warnings
 };
 
 if (!CFG.apiKey) {
@@ -147,12 +159,22 @@ if (!CFG.baseUrl) {
 }
 if (!Number.isFinite(CFG.temperature)) CFG.temperature = 0.3;
 
+if (CFG.production && CFG.trustProxy < 1) {
+  // Aplikasi tetap jalan. Tapi tanpa ini, pembatas laju memakai alamat container
+  // (selalu sama untuk semua orang) dan cookie sesi kehilangan flag Secure meski
+  // dilayani lewat HTTPS.
+  warnings.push(
+    'TRUST_PROXY=0 di mode production — kalau ada nginx di depan, isi TRUST_PROXY=1 supaya pembatas laju melihat alamat pengunjung yang sebenarnya.'
+  );
+}
+
 if (CFG.production && CFG.host === '127.0.0.1') {
   // Di dalam container, mengikat ke loopback membuat port tidak terjangkau dari luar.
   problems.push('HOST=127.0.0.1 di mode production — di Docker gunakan HOST=0.0.0.0.');
 }
 
 export const configProblems = problems;
+export const configWarnings = warnings;
 
 export function assertConfig() {
   if (CFG.strict && problems.length) {

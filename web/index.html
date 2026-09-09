@@ -6,10 +6,25 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Dari ide jadi PRD, fitur, task, dan roadmap yang siap dieksekusi AI coding agent." />
     <title>Rancang</title>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='3.5'%20fill='%230e7490'/%3E%3Cpath%20d='M4%204.4h8M4%208h5.2M4%2011.6h6.6'%20stroke='%23fff'%20stroke-width='1.5'%20stroke-linecap='round'/%3E%3C/svg%3E"
-    />
+
+    <!--
+      Lambang dibangkitkan scripts/make-icons.mjs dari web/src/components/logo-shape.js,
+      berkas yang sama yang dipakai komponen <Logo> di aplikasi. Berkas di bawah
+      berada di web/public dan disalin apa adanya ke web/dist saat build.
+    -->
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Warna bilah alamat peramban seluler mengikuti tema yang sedang dipakai. -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f1f4f9" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c1220" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Rancang" />
+    <meta property="og:description" content="Dari ide jadi PRD, fitur, task, dan roadmap yang siap dieksekusi AI coding agent." />
+    <meta property="og:image" content="/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
   </head>
   <body>
     <div id="root"></div>

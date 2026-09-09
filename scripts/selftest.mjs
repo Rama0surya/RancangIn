@@ -9,6 +9,7 @@ import { upsertSection, readSection, buildProgress, progressFromTasks } from '..
 import { normalizeQuestions } from '../server/pipeline/interview.js';
 import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
 import { resolveChain, normalizePrefs } from '../server/llm/chain.js';
+import { pickClientIp, pickSecure } from '../server/lib/net.js';
 
 let pass = 0;
 let fail = 0;
@@ -377,6 +378,64 @@ await check('masukan bukan objek tidak melempar', () =>
 
 await check('array tidak diperlakukan sebagai objek preferensi', () =>
   eq(normalizePrefs(['kr/haiku'], TIERS), { reasoning: null, draft: null, fast: null }));
+
+/* -------------------------------------------------------- lib/net.js */
+
+// Pemilihan IP menentukan kunci pembatas laju. Salah potong = pembatas
+// brute-force kata sandi bisa dilewati sepenuhnya hanya dengan satu header.
+// nginx memakai $proxy_add_x_forwarded_for, yang MENAMBAHKAN alamat asli di
+// BELAKANG apa pun yang dikirim klien.
+
+head('alamat klien di belakang proxy');
+
+const PALSU = '1.2.3.4';
+const ASLI = '203.0.113.9';
+const SOKET = '172.18.0.1';
+
+await check('tanpa proxy tepercaya, header diabaikan sepenuhnya', () =>
+  eq(pickClientIp({ forwardedFor: PALSU, socketAddress: SOKET, trustProxy: 0 }), SOKET));
+
+await check('satu proxy: yang dipakai potongan TERAKHIR, bukan pertama', () =>
+  eq(pickClientIp({ forwardedFor: PALSU + ', ' + ASLI, socketAddress: SOKET, trustProxy: 1 }), ASLI));
+
+await check('satu proxy tanpa header palsu tetap benar', () =>
+  eq(pickClientIp({ forwardedFor: ASLI, socketAddress: SOKET, trustProxy: 1 }), ASLI));
+
+// Dua lapis, misalnya CDN di depan nginx: klien asli mundur satu posisi lagi.
+await check('dua proxy tepercaya mundur dua posisi', () =>
+  eq(pickClientIp({ forwardedFor: ASLI + ', 198.51.100.7', socketAddress: SOKET, trustProxy: 2 }), ASLI));
+
+await check('rantai lebih pendek dari lapisan tidak keluar batas', () =>
+  eq(pickClientIp({ forwardedFor: ASLI, socketAddress: SOKET, trustProxy: 3 }), ASLI));
+
+await check('header kosong jatuh ke alamat soket', () =>
+  eq(pickClientIp({ forwardedFor: '', socketAddress: SOKET, trustProxy: 1 }), SOKET));
+
+await check('header berisi koma kosong tidak menghasilkan kunci kosong', () =>
+  eq(pickClientIp({ forwardedFor: ' , , ', socketAddress: SOKET, trustProxy: 1 }), SOKET));
+
+await check('tanpa soket maupun header menghasilkan penanda jelas', () =>
+  eq(pickClientIp({}), 'unknown'));
+
+await check('trustProxy bukan angka diperlakukan sebagai tanpa proxy', () =>
+  eq(pickClientIp({ forwardedFor: PALSU, socketAddress: SOKET, trustProxy: 'ya' }), SOKET));
+
+head('deteksi HTTPS di belakang proxy');
+
+await check('sambungan TLS langsung selalu dianggap aman', () =>
+  eq(pickSecure({ encrypted: true }), true));
+
+await check('tanpa proxy tepercaya, X-Forwarded-Proto diabaikan', () =>
+  eq(pickSecure({ forwardedProto: 'https', trustProxy: 0 }), false));
+
+await check('dengan proxy tepercaya, X-Forwarded-Proto dihormati', () =>
+  eq(pickSecure({ forwardedProto: 'https', trustProxy: 1 }), true));
+
+await check('http di belakang proxy tetap tidak aman', () =>
+  eq(pickSecure({ forwardedProto: 'http', trustProxy: 1 }), false));
+
+await check('rantai proto memakai potongan pertama', () =>
+  eq(pickSecure({ forwardedProto: 'https, http', trustProxy: 1 }), true));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

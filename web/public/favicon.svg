@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- DIBANGKITKAN oleh scripts/make-icons.mjs dari web/src/components/logo-shape.js.
+       Jangan disunting tangan: jalankan ulang skripnya. -->
+  <style>
+    .step { fill: #0f1626; }
+    .accent { fill: #9a6400; }
+    @media (prefers-color-scheme: dark) {
+      .step { fill: #e9eefa; }
+      .accent { fill: #e8a838; }
+    }
+  </style>
+  <rect x="2" y="17.2" width="9.6" height="5.2" rx="1.5" class="step" opacity="0.45"/><rect x="7.2" y="9.4" width="9.6" height="5.2" rx="1.5" class="step" opacity="0.72"/><rect x="12.4" y="1.6" width="9.6" height="5.2" rx="1.5" class="accent"/>
+</svg>

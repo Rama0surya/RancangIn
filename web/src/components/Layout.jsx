@@ -4,6 +4,7 @@ import { Moon, Plus, Sun, Monitor, LogOut, Terminal } from 'lucide-react';
 import { useAuth } from '../lib/auth.jsx';
 import { readTheme, applyTheme } from '../lib/api.js';
 import { cx } from './ui.jsx';
+import Logo from './Logo.jsx';
 
 const THEMES = [
   { id: 'light', icon: Sun, label: 'Terang' },
@@ -50,9 +51,7 @@ export default function Layout() {
       <header className="sticky top-0 z-30 border-b border-line bg-surface/85 backdrop-blur">
         <div className="mx-auto flex h-14 w-full max-w-[1600px] items-center gap-3 px-4">
           <Link to="/" className="flex items-center gap-2 py-1.5 pr-2 font-semibold tracking-tight">
-            <span className="grid h-6 w-6 place-items-center rounded-md bg-accent text-[0.7rem] font-bold text-on-accent">
-              R
-            </span>
+            <Logo size={22} />
             Rancang
           </Link>
 
