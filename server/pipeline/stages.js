@@ -170,6 +170,7 @@ async function runInterview({ plan, mode, emit, signal, userId, ctx, extra }) {
     setStage(plan.id, 'interrogate', { status: 'draft', model: result.model });
   });
 
+  if (result.fallback) emit('fallback', result.fallback);
   emit('model', { model: result.model });
   emit('done', {
     stage: 'interrogate',
@@ -248,6 +249,10 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     if (ev.type === 'model') {
       usedModel = ev.model;
       emit('model', { model: ev.model });
+    } else if (ev.type === 'fallback') {
+      // Model pilihan pemakai dilewati. Diteruskan apa adanya supaya layar bisa
+      // mengatakannya; tahapnya sendiri tetap lanjut dengan model cadangan.
+      emit('fallback', { from: ev.from, to: ev.to, reason: ev.reason });
     } else if (ev.type === 'delta') {
       text += ev.text;
       emit('delta', { t: ev.text });

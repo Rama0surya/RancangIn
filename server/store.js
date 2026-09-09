@@ -160,6 +160,16 @@ export function setShare(planId, on) {
   return slug;
 }
 
+/** Timpaan model plan. Kolomnya JSON; isi rusak diperlakukan sebagai "ikut global". */
+function parseOverrides(raw) {
+  try {
+    const v = JSON.parse(raw || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
 export function publicPlan(plan) {
   return {
     id: plan.id,
@@ -169,6 +179,7 @@ export function publicPlan(plan) {
     status: plan.status,
     interviewMode: plan.interview_mode || 'form',
     stackNote: plan.stack_note || '',
+    modelOverrides: parseOverrides(plan.model_overrides),
     shareSlug: plan.share_slug || null,
     createdAt: plan.created_at,
     updatedAt: plan.updated_at,

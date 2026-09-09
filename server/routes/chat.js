@@ -166,6 +166,7 @@ Bagian PRD yang tersedia untuk ditambal: ${PATCHABLE.join(', ')}.`;
         userId: user.id
       })) {
         if (ev.type === 'model') sse.emit('model', { model: ev.model });
+        else if (ev.type === 'fallback') sse.emit('fallback', { from: ev.from, to: ev.to, reason: ev.reason });
         else if (ev.type === 'delta') {
           full += ev.text;
           pump();

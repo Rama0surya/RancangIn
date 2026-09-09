@@ -230,7 +230,7 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
     ? interviewForm.followUpFirst(ctx, interviewTranscript(plan.id))
     : interviewForm.first(ctx);
 
-  const { text, model } = await completeTier({
+  const { text, model, fallback } = await completeTier({
     tier: 'reasoning',
     system: follow ? interviewForm.followUpSystem : interviewForm.system,
     // Bahan dari tab Konteks ikut dibaca supaya pertanyaannya tidak mengulang hal
@@ -251,7 +251,8 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
       gaps: (Array.isArray(parsed.gaps) ? parsed.gaps : []).map(clean).filter(Boolean),
       assumptions: [],
       questions: questionsOf(plan.id),
-      model
+      model,
+      fallback
     };
   }
 
@@ -264,5 +265,5 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
 
   insertQuestions(plan.id, round, questions);
 
-  return { done: false, gaps: [], assumptions, questions: questionsOf(plan.id), model };
+  return { done: false, gaps: [], assumptions, questions: questionsOf(plan.id), model, fallback };
 }

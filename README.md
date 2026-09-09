@@ -43,9 +43,19 @@ Rancang tidak mengunci pengguna pada satu penyedia AI. Pengguna dapat menentukan
 
 Model dapat dibagi berdasarkan kebutuhan:
 
-* **Reasoning** — untuk interogasi, stack, dan audit.
-* **Draft** — untuk menyusun dokumen.
-* **Fast** — untuk pekerjaan yang sering dipanggil seperti sub-fitur dan chat.
+* **Reasoning** — untuk interogasi, stack, skema data, kontrak teknis, dan audit.
+* **Draft** — untuk menyusun dokumen: brief, fitur, alur & halaman, task, dan aturan agent.
+* **Fast** — untuk pekerjaan yang sering dipanggil seperti sub-fitur dan chat PRD.
+
+### Memilih Model Sebelum Eksekusi
+
+Rantai model di `.env` adalah nilai awal sekaligus jaring pengaman, bukan satu-satunya cara mengaturnya:
+
+* **Setelan global** (halaman Setelan, khusus admin) mengganti model tiap tier untuk semua plan, tanpa menyalakan ulang container.
+* **Timpaan per plan** dipasang langsung dari baris tahap di halaman plan, dan berlaku untuk semua tahap yang memakai tier yang sama.
+* **Model yang sedang mati tetap bisa dipilih.** Penyedia yang kehabisan token akan terisi lagi, jadi pilihannya disimpan dan kembali terpakai begitu penyedianya hidup.
+
+Model pilihan ditaruh di **depan** rantai, bukan menggantikannya. Kalau ternyata tidak bisa dipakai, permintaan tetap jalan lewat cadangan berikutnya — dan pengalihan itu **diberitahukan**, lengkap dengan alasannya, bukan terjadi diam-diam.
 
 Dengan demikian, Rancang dapat dijalankan menggunakan gateway AI, API provider, maupun model yang tersedia di server pribadi.
 

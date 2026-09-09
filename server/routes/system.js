@@ -5,11 +5,32 @@ import { json, readJson, badRequest, notFound, clientIp } from '../lib/http.js';
 import { openSse } from '../lib/sse.js';
 import { get, all, run, newId, nowIso } from '../db.js';
 import { requireUser, requireAdmin, createCliToken, assertRateLimit } from '../auth.js';
-import { catalogInfo, tierReport, usageSummary, refreshCatalog } from '../llm/router.js';
-import { workspacesOf } from '../store.js';
+import {
+  catalogInfo,
+  catalogList,
+  tierReport,
+  usageSummary,
+  refreshCatalog,
+  globalPrefs,
+  setGlobalPrefs,
+  planPrefs,
+  effectiveChain,
+  normalizePrefs,
+  TIERS
+} from '../llm/router.js';
+import { workspacesOf, planFor } from '../store.js';
 
 const STARTED = Date.now();
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // tanpa huruf/angka yang mirip
+
+// Tier bukan sekadar label kecepatan — ia menentukan tahap mana yang ikut berubah
+// saat modelnya diganti. Keterangan ini ditampilkan di pemilih supaya pemakai tahu
+// cakupan pilihannya sebelum menggantinya, bukan setelah tagihan kreditnya naik.
+const TIER_USE = {
+  reasoning: 'Interogasi, Stack, Skema Data, Kontrak Teknis, dan Audit',
+  draft: 'Brief, Fitur, Alur & Halaman, Task, dan Aturan Agent',
+  fast: 'Sub-fitur, pencocokan task, dan chat PRD'
+};
 
 const userCode = () => {
   const pick = (n) => Array.from({ length: n }, () => CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)]).join('');
@@ -69,6 +90,59 @@ export function register(router) {
       tiers: Object.fromEntries(Object.entries(CFG.chains).map(([t, c]) => [t, c[0]])),
       problems: CFG.problems
     });
+  });
+
+  /* ------------------------------------------------------------ pilih model */
+
+  /**
+   * Katalog model gateway beserta kesehatannya, plus asal-usul pilihan tiap tier.
+   * `planId` opsional: kalau diisi, timpaan plan itu ikut dilaporkan.
+   *
+   * Hak akses plan tetap diperiksa lewat planFor — daftar model boleh dilihat
+   * siapa saja yang sudah masuk, tapi timpaan sebuah plan tidak.
+   */
+  router.get('/api/models', (req, res, { url }) => {
+    const user = requireUser(req);
+    const planId = url.searchParams.get('planId') || null;
+    const perPlan = planId ? planPrefs(planFor(user, planId).id) : null;
+    const global = globalPrefs();
+
+    const tiers = {};
+    for (const tier of TIERS) {
+      const chain = effectiveChain(tier, planId);
+      tiers[tier] = {
+        use: TIER_USE[tier] || '',
+        env: CFG.chains[tier] || [],
+        global: global[tier],
+        plan: perPlan ? perPlan[tier] : null,
+        chain,
+        effective: chain[0] || ''
+      };
+    }
+
+    json(res, 200, {
+      models: catalogList(),
+      tiers,
+      catalog: catalogInfo(),
+      canEditGlobal: user.role === 'admin'
+    });
+  });
+
+  /**
+   * Setelan global. Khusus admin: ini menentukan model yang dipakai SEMUA plan
+   * milik semua orang, jadi ikut menentukan pemakaian kredit bersama.
+   */
+  router.put('/api/settings/models', async (req, res) => {
+    requireAdmin(req);
+    const body = await readJson(req);
+    const wanted = body?.models && typeof body.models === 'object' ? body.models : body || {};
+
+    const clean = normalizePrefs(wanted);
+    for (const [tier, want] of Object.entries(wanted)) {
+      if (want && !clean[tier]) throw badRequest(`Nama model untuk tier "${tier}" tidak valid`);
+    }
+
+    json(res, 200, { models: setGlobalPrefs(clean), tiers: tierReport() });
   });
 
   /* -------------------------------------------------------------- statistik */

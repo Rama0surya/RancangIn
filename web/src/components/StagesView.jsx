@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ArrowRight, Check, ChevronDown, Lock, LockOpen, Play, RefreshCw, Send, Square, Wand2 } from 'lucide-react';
-import { get, post, streamPost } from '../lib/api.js';
+import { get, post, patch, streamPost } from '../lib/api.js';
 import { extractSection, STATUS_LABEL } from '../lib/doc.js';
 import Markdown from './Markdown.jsx';
 import InterviewForm from './InterviewForm.jsx';
+import ModelPicker from './ModelPicker.jsx';
 import { StatusDot, Spinner, ErrorNote, cx } from './ui.jsx';
 
 /** Model menandai interogasi selesai dengan kalimat "Cukup. Lanjut ke tahap Brief." */
@@ -86,6 +87,35 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
 
   const content = stage.file ? extractSection(docQuery.data?.content || '', stage.section) : '';
 
+  // Katalog model beserta kesehatannya, plus asal-usul pilihan tiap tier untuk
+  // plan ini. Diambil sekali per plan dan dipakai ulang oleh semua tahap.
+  const modelsQuery = useQuery({
+    queryKey: ['models', plan.id],
+    queryFn: () => get(`/api/models?planId=${plan.id}`)
+  });
+  const tierInfo = modelsQuery.data?.tiers?.[stage.tier];
+
+  /**
+   * Timpaan model khusus plan ini. Dikirim utuh, bukan digabung di server, supaya
+   * memilih "ikut bawaan" benar-benar menghapus timpaannya alih-alih menyisakan
+   * nilai lama.
+   */
+  async function setStageModel(next) {
+    try {
+      await patch(`/api/plans/${plan.id}`, {
+        modelOverrides: { ...(plan.modelOverrides || {}), [stage.tier]: next }
+      });
+      await Promise.all([qc.invalidateQueries({ queryKey: ['models', plan.id] }), onChanged()]);
+      toast.success(
+        next
+          ? `Tier ${stage.tier} di plan ini memakai ${next}`
+          : `Tier ${stage.tier} kembali ikut setelan bawaan`
+      );
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
   // Interogasi punya dua gaya, dipilih pengguna saat plan dibuat.
   const isForm = stage.mode === 'chat' && plan.interviewMode === 'form';
 
@@ -111,6 +141,17 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
         { stage: stage.id, mode, message },
         {
           model: (d) => setStream((s) => ({ ...s, model: d.model })),
+          // Model yang kamu pilih tidak bisa dipakai. Dulu ini terjadi diam-diam;
+          // sekarang dikatakan, lengkap dengan alasannya.
+          //
+          // Sengaja "beralih ke", bukan "dikerjakan oleh": d.to adalah model yang
+          // dicoba BERIKUTNYA, dan rantai masih bisa berpindah sekali lagi kalau
+          // model itu pun gagal. Yang benar-benar menulis disebut di kotak aliran.
+          fallback: (d) =>
+            toast.warning(`${d.from} tidak dipakai — ${d.reason}`, {
+              description: `Beralih ke ${d.to}.`,
+              duration: 8000
+            }),
           delta: (d) => setStream((s) => ({ ...s, text: s.text + d.t })),
           // Model cadangan mengambil alih: teks parsial dari model sebelumnya dibuang.
           restart: (d) => {
@@ -258,7 +299,29 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
               {STATUS_LABEL[state.status]}
             </span>
             {stage.file && <code className="rounded bg-raised px-1.5 py-0.5">{stage.file}</code>}
-            <span>tier {stage.tier}</span>
+            <span className="flex items-center gap-1">
+              tier {stage.tier}
+              <ModelPicker
+                compact
+                title={`Model untuk tier ${stage.tier}`}
+                note={
+                  `Pilihan ini berlaku untuk SEMUA tahap yang memakai tier ${stage.tier} di plan ini` +
+                  (tierInfo?.use ? ` — ${tierInfo.use} — ` : ' ') +
+                  `bukan hanya tahap ${stage.title}. Untuk mengubahnya di seluruh plan, pakai halaman Setelan.`
+                }
+                value={plan.modelOverrides?.[stage.tier] || null}
+                fallbackTo={tierInfo?.global || tierInfo?.env?.[0] || ''}
+                fallbackLabel={tierInfo?.global ? 'Ikut setelan global' : 'Ikut .env'}
+                fallbackHint={
+                  tierInfo?.global
+                    ? `Setelan global: ${tierInfo.global}`
+                    : `Rantai .env: ${(tierInfo?.env || []).join(' → ')}`
+                }
+                models={modelsQuery.data?.models || []}
+                disabled={busy || state.status === 'locked'}
+                onChange={setStageModel}
+              />
+            </span>
             {state.model && <span>terakhir: {state.model}</span>}
           </div>
         </header>

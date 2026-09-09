@@ -8,6 +8,7 @@ import { parseFeatures, parseTasks, matchTasksToFeatures } from '../server/pipel
 import { upsertSection, readSection, buildProgress, progressFromTasks } from '../server/pipeline/documents.js';
 import { normalizeQuestions } from '../server/pipeline/interview.js';
 import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
+import { resolveChain, normalizePrefs } from '../server/llm/chain.js';
 
 let pass = 0;
 let fail = 0;
@@ -313,6 +314,69 @@ await check('isi dengan tanda baca dan baris baru terbaca utuh', () => {
   const isi = ['Baris 1: 100% (a-b) [c] {d}', '', 'Baris 2 — tanda pisah.'].join('\n');
   return eq(clientExtractSection(upsertSection('', 'flows', isi), 'flows'), isi);
 });
+
+/* ------------------------------------------------------ llm/chain.js */
+
+// Aturan ini menentukan model mana yang membakar kredit. Satu kesalahan urutan
+// berarti setiap panggilan memakai model yang tidak dipilih siapa pun.
+
+head('penyusunan rantai model');
+
+const TIERS = ['reasoning', 'draft', 'fast'];
+const ENV = ['kr/sonnet', 'kr/haiku', 'gemini/flash'];
+
+await check('tanpa pilihan, rantai .env keluar apa adanya', () => eq(resolveChain({ chain: ENV }), ENV));
+
+await check('pilihan baru naik ke depan tanpa membuang cadangan', () =>
+  eq(resolveChain({ chain: ENV, globalPref: 'ds/deepseek' }), ['ds/deepseek', ...ENV]));
+
+await check('pilihan yang sudah ada di rantai tidak terduplikasi', () =>
+  eq(resolveChain({ chain: ENV, globalPref: 'kr/haiku' }), ['kr/haiku', 'kr/sonnet', 'gemini/flash']));
+
+await check('timpaan plan mengalahkan setelan global', () =>
+  eq(resolveChain({ chain: ENV, planPref: 'a/plan', globalPref: 'b/global' })[0], 'a/plan'));
+
+await check('setelan global dipakai saat plan tidak menimpa', () =>
+  eq(resolveChain({ chain: ENV, planPref: null, globalPref: 'b/global' })[0], 'b/global'));
+
+// Plan yang menghapus timpaannya harus turun ke setelan global, bukan ke .env.
+await check('timpaan plan kosong turun ke global, bukan langsung .env', () =>
+  eq(resolveChain({ chain: ENV, planPref: '', globalPref: 'b/global' }), ['b/global', ...ENV]));
+
+await check('rantai asli tidak ikut termutasi', () => {
+  const asli = [...ENV];
+  resolveChain({ chain: asli, globalPref: 'x/y' });
+  return eq(asli, ENV);
+});
+
+await check('rantai kosong tetap menghasilkan pilihan tunggal', () =>
+  eq(resolveChain({ chain: [], globalPref: 'x/y' }), ['x/y']));
+
+head('pembersihan preferensi model');
+
+await check('tier yang tidak disebut jadi null', () =>
+  eq(normalizePrefs({ draft: 'kr/haiku' }, TIERS), { reasoning: null, draft: 'kr/haiku', fast: null }));
+
+await check('spasi di tepi dipangkas', () => eq(normalizePrefs({ fast: '  kr/haiku  ' }, TIERS).fast, 'kr/haiku'));
+
+// Nilai sampah tidak boleh sampai ke rantai model: ia akan berubah jadi permintaan HTTP.
+await check('nilai bukan string ditolak', () =>
+  eq(normalizePrefs({ draft: 42, fast: {}, reasoning: [] }, TIERS), {
+    reasoning: null,
+    draft: null,
+    fast: null
+  }));
+
+await check('id model bespasi ditolak', () => eq(normalizePrefs({ draft: 'kr/a b' }, TIERS).draft, null));
+
+await check('id model kepanjangan ditolak', () =>
+  eq(normalizePrefs({ draft: 'k'.repeat(121) }, TIERS).draft, null));
+
+await check('masukan bukan objek tidak melempar', () =>
+  eq(normalizePrefs(null, TIERS), { reasoning: null, draft: null, fast: null }));
+
+await check('array tidak diperlakukan sebagai objek preferensi', () =>
+  eq(normalizePrefs(['kr/haiku'], TIERS), { reasoning: null, draft: null, fast: null }));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

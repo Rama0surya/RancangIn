@@ -8,6 +8,7 @@
 
 import { CFG } from '../config.js';
 import { streamModel, ModelError } from './client.js';
+import { normalizePrefs as normalizePrefsFor, resolveChain } from './chain.js';
 import { all, get, run, newId, nowIso } from '../db.js';
 
 /* ------------------------------------------------------------- katalog */
@@ -40,6 +41,79 @@ export async function refreshCatalog({ force = false } = {}) {
     // rantai model tidak tersaring habis dan tetap dicoba apa adanya.
   }
   return catalog;
+}
+
+/* ------------------------------------------------------- pilihan model */
+
+// Tiga sumber preferensi, dari yang paling khusus ke paling umum:
+//   1. timpaan per plan   (kolom plans.model_overrides)
+//   2. setelan global     (app_settings key='models', diubah admin lewat UI)
+//   3. rantai .env        (CFG.chains — nilai awal sekaligus jaring pengaman)
+//
+// Pilihan pengguna ditaruh di DEPAN rantai, bukan menggantikannya. Jadi kalau
+// model pilihan ternyata mati atau hilang dari katalog, pencadangan yang sudah
+// ada tetap menyelamatkan pekerjaan — bedanya sekarang pemakai diberi tahu.
+
+export const TIERS = Object.keys(CFG.chains);
+
+/** Bentuk baku preferensi: satu kunci per tier, isinya string model atau null. */
+export const normalizePrefs = (raw) => normalizePrefsFor(raw, TIERS);
+
+export { resolveChain };
+
+let globalPrefCache = null;
+
+export function globalPrefs() {
+  if (globalPrefCache) return globalPrefCache;
+  let parsed = null;
+  try {
+    const row = get('SELECT value FROM app_settings WHERE key = ?', 'models');
+    if (row?.value) parsed = JSON.parse(row.value);
+  } catch {
+    // Tabel belum ada atau isinya rusak: anggap tidak ada preferensi dan pakai .env.
+  }
+  globalPrefCache = normalizePrefs(parsed);
+  return globalPrefCache;
+}
+
+export function setGlobalPrefs(raw) {
+  const clean = normalizePrefs(raw);
+  run(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES ('models', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    JSON.stringify(clean),
+    nowIso()
+  );
+  globalPrefCache = clean; // cache diganti langsung, bukan sekadar dibatalkan
+  return clean;
+}
+
+export function planPrefs(planId) {
+  if (!planId) return normalizePrefs(null);
+  try {
+    const row = get('SELECT model_overrides FROM plans WHERE id = ?', planId);
+    return normalizePrefs(row?.model_overrides ? JSON.parse(row.model_overrides) : null);
+  } catch {
+    return normalizePrefs(null);
+  }
+}
+
+const tierKey = (tier) => (CFG.chains[tier] ? tier : 'draft');
+
+/** Model yang diminta pemakai untuk tier ini, atau null kalau ikut .env. */
+export function preferredModel(tier, planId = null) {
+  const key = tierKey(tier);
+  return planPrefs(planId)[key] || globalPrefs()[key] || null;
+}
+
+/** Rantai lengkap yang benar-benar akan dicoba, sebelum penyaringan katalog. */
+export function effectiveChain(tier, planId = null) {
+  const key = tierKey(tier);
+  return resolveChain({
+    chain: CFG.chains[key],
+    planPref: planPrefs(planId)[key],
+    globalPref: globalPrefs()[key]
+  });
 }
 
 /* ----------------------------------------------------------- kesehatan */
@@ -88,15 +162,21 @@ function markOk(model) {
   s.lastError = '';
 }
 
-/** Model dalam rantai tier ini, dengan status masing-masing. Untuk /api/health dan admin. */
+/**
+ * Model dalam rantai tier ini, dengan status masing-masing. Untuk /api/health dan admin.
+ * Yang dilaporkan adalah rantai EFEKTIF — sudah termasuk setelan global — supaya
+ * kesehatan yang ditampilkan sama dengan yang benar-benar akan dijalankan.
+ */
 export function tierReport() {
   const now = Date.now();
   const out = {};
-  for (const [tier, chain] of Object.entries(CFG.chains)) {
-    out[tier] = chain.map((model) => {
+  for (const tier of TIERS) {
+    const preferred = globalPrefs()[tier];
+    out[tier] = effectiveChain(tier).map((model) => {
       const s = stateOf(model);
       return {
         model,
+        preferred: model === preferred,
         inCatalog: catalog ? catalog.has(model) : null,
         cooling: s.coolingUntil > now,
         coolingSeconds: s.coolingUntil > now ? Math.ceil((s.coolingUntil - now) / 1000) : 0,
@@ -114,13 +194,83 @@ export function catalogInfo() {
 }
 
 /**
+ * Seluruh model yang bisa dipilih, beserta kesehatannya.
+ *
+ * Model yang sedang mati TIDAK disembunyikan: penyedia di gateway ini habis dan
+ * terisi ulang sendiri, jadi menghilangkan pilihannya hanya membuat pemakai
+ * mengira modelnya lenyap. Model yang sudah dipilih tapi tak ada di katalog juga
+ * tetap ditampilkan, supaya setelan yang tersimpan tidak hilang diam-diam.
+ */
+export function catalogList() {
+  const now = Date.now();
+  const seen = new Set(catalog || []);
+  const extra = new Set();
+
+  const keep = (m) => {
+    if (m && !seen.has(m)) extra.add(m);
+  };
+  for (const chain of Object.values(CFG.chains)) chain.forEach(keep);
+  for (const m of Object.values(globalPrefs())) keep(m);
+
+  // Rekam jejak diambil dari usage_log, bukan dari peta kesehatan di memori.
+  // Peta itu kosong setiap kali proses dimulai ulang, sehingga model yang sudah
+  // terbukti jalan berbulan-bulan akan tampil "belum pernah dipakai" tiap deploy.
+  const riwayat = new Map();
+  try {
+    for (const r of all(
+      `SELECT model, SUM(ok) AS oks, SUM(1 - ok) AS fails, MAX(created_at) AS last_at
+       FROM usage_log GROUP BY model`
+    )) {
+      riwayat.set(r.model, r);
+    }
+  } catch {
+    // Tabel belum ada saat pemeriksaan dini: daftar tetap berguna tanpa rekam jejak.
+  }
+
+  return [...seen, ...extra]
+    .sort((a, b) => a.localeCompare(b))
+    .map((model) => {
+      // Sengaja health.get, bukan stateOf: melihat daftar tidak boleh membuat
+      // catatan kesehatan untuk puluhan model yang belum pernah dipakai.
+      const s = health.get(model);
+      const log = riwayat.get(model);
+      const cooling = Boolean(s && s.coolingUntil > now);
+      const slash = model.indexOf('/');
+      return {
+        model,
+        provider: slash > 0 ? model.slice(0, slash) : 'lain',
+        inCatalog: catalog ? catalog.has(model) : null,
+        cooling,
+        coolingSeconds: cooling ? Math.ceil((s.coolingUntil - now) / 1000) : 0,
+        oks: Number(log?.oks || 0),
+        fails: Number(log?.fails || 0),
+        lastUsedAt: log?.last_at || null,
+        lastError: s?.lastError || ''
+      };
+    });
+}
+
+/** Kenapa sebuah model dilewati. Dipakai untuk memberi tahu pemakai, bukan untuk log. */
+function skipReason(model) {
+  if (catalog && !catalog.has(model)) return 'tidak ada di katalog gateway';
+  const s = health.get(model);
+  if (s && s.coolingUntil > Date.now()) {
+    const secs = Math.ceil((s.coolingUntil - Date.now()) / 1000);
+    const why = s.lastError ? `${s.lastError.slice(0, 120)} — ` : '';
+    return `${why}dicoba lagi ~${secs}s lagi`;
+  }
+  if (s?.lastError) return s.lastError.slice(0, 120);
+  return 'tidak bisa dipakai sekarang';
+}
+
+/**
  * Urutan model yang akan dicoba untuk sebuah tier.
  * Model yang jelas tidak ada di katalog dibuang lebih dulu supaya tidak boros 404.
  * Kalau semua sedang didinginkan, yang paling cepat pulih tetap dicoba — lebih baik
  * satu percobaan yang mungkin gagal daripada menolak permintaan pengguna mentah-mentah.
  */
-export function candidatesFor(tier) {
-  const chain = CFG.chains[tier] || CFG.chains.draft;
+export function candidatesFor(tier, planId = null) {
+  const chain = effectiveChain(tier, planId);
   const known = catalog ? chain.filter((m) => catalog.has(m)) : [...chain];
   const usable = known.length ? known : [...chain];
 
@@ -190,8 +340,11 @@ export function usageSummary({ planId = null, sinceIso = null } = {}) {
  * Jalankan satu permintaan pada sebuah tier, pindah ke model cadangan saat gagal.
  *
  * Menghasilkan event yang sama dengan streamModel, ditambah:
- *   { type: 'model',   model, tier }   model yang sedang dipakai
- *   { type: 'restart', model }         percobaan ulang SETELAH sebagian teks terkirim;
+ *   { type: 'model',    model, tier }  model yang sedang dipakai
+ *   { type: 'fallback', from, to, reason }
+ *                                      model PILIHAN pemakai dilewati; dikirim sekali
+ *                                      saja, dan hanya kalau ada pilihan eksplisit
+ *   { type: 'restart',  model }        percobaan ulang SETELAH sebagian teks terkirim;
  *                                      penerima wajib membuang teks yang sudah diterima
  *   { type: 'end', usage, finish, model, text }
  */
@@ -208,10 +361,15 @@ export async function* streamTier({
 }) {
   await refreshCatalog();
 
-  const candidates = candidatesFor(tier);
+  const candidates = candidatesFor(tier, planId);
   if (!candidates.length) {
     throw new ModelError(`Tidak ada model yang bisa dipakai untuk tier "${tier}".`, { retryable: false });
   }
+
+  // Kalau pemakai memilih model tertentu dan yang dipakai ternyata bukan itu,
+  // dia harus tahu — perilaku lama diam-diam mengganti model tanpa jejak di layar.
+  const preferred = preferredModel(tier, planId);
+  let fallbackTold = false;
 
   let lastError = null;
 
@@ -221,6 +379,10 @@ export async function* streamTier({
     let text = '';
 
     try {
+      if (preferred && model !== preferred && !fallbackTold) {
+        fallbackTold = true;
+        yield { type: 'fallback', from: preferred, to: model, reason: skipReason(preferred) };
+      }
       yield { type: 'model', model, tier };
 
       for await (const ev of streamModel({ model, system, messages, maxTokens, temperature, signal })) {
@@ -268,11 +430,13 @@ export async function completeTier(opts) {
   let model = '';
   let finish = '';
   let usage = null;
+  let fallback = null;
 
   for await (const ev of streamTier(opts)) {
     if (ev.type === 'delta') text += ev.text;
     else if (ev.type === 'restart') text = '';
     else if (ev.type === 'model') model = ev.model;
+    else if (ev.type === 'fallback') fallback = { from: ev.from, to: ev.to, reason: ev.reason };
     else if (ev.type === 'end') {
       model = ev.model;
       finish = ev.finish;
@@ -280,7 +444,9 @@ export async function completeTier(opts) {
     }
   }
 
-  return { text: text.trim(), model, finish, usage };
+  // fallback diteruskan ke pemanggil supaya jalur non-stream (interogasi form,
+  // sub-fitur, task) bisa memberi tahu hal yang sama seperti jalur streaming.
+  return { text: text.trim(), model, finish, usage, fallback };
 }
 
 /** Dipanggil sekali saat boot: hangatkan katalog dan peringatkan model yang salah tulis. */
@@ -290,7 +456,8 @@ export async function warmUp() {
     console.warn(`[llm] katalog model gagal diambil (${catalogError}). Rantai model dipakai apa adanya.`);
     return;
   }
-  for (const [tier, chain] of Object.entries(CFG.chains)) {
+  for (const tier of TIERS) {
+    const chain = effectiveChain(tier);
     const missing = chain.filter((m) => !catalog.has(m));
     if (missing.length === chain.length) {
       console.warn(`[llm] tier "${tier}": TIDAK ADA model yang cocok di katalog — ${chain.join(', ')}`);

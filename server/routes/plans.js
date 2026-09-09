@@ -23,6 +23,7 @@ import {
 } from '../store.js';
 import { STAGE_META, STAGE_BY_ID, runStage, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
 import { readDoc, writeDoc, isAllowedFile, listDocs, ALLOWED_FILES } from '../pipeline/documents.js';
+import { normalizePrefs } from '../llm/router.js';
 import { run, nowIso } from '../db.js';
 
 export function register(router) {
@@ -88,7 +89,7 @@ export function register(router) {
   router.patch('/api/plans/:id', async (req, res, { params }) => {
     const user = requireUser(req);
     const plan = planFor(user, params.id);
-    const { name, idea } = await readJson(req);
+    const { name, idea, modelOverrides } = await readJson(req);
     run(
       'UPDATE plans SET name = COALESCE(?, name), idea = COALESCE(?, idea), updated_at = ? WHERE id = ?',
       name?.trim() || null,
@@ -96,6 +97,17 @@ export function register(router) {
       nowIso(),
       plan.id
     );
+
+    // Pilihan model khusus plan ini. Mengirim {"draft": null} berarti "kembali
+    // ikut setelan global", jadi field ini selalu ditulis utuh, bukan digabung.
+    if (modelOverrides !== undefined) {
+      const clean = normalizePrefs(modelOverrides);
+      for (const [tier, want] of Object.entries(modelOverrides || {})) {
+        if (want && !clean[tier]) throw badRequest(`Nama model untuk tier "${tier}" tidak valid`);
+      }
+      run('UPDATE plans SET model_overrides = ? WHERE id = ?', JSON.stringify(clean), plan.id);
+    }
+
     json(res, 200, { plan: publicPlan(planFor(user, plan.id)) });
   });
 

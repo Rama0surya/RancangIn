@@ -48,7 +48,11 @@ const STATUS_COLOR = {
   failed: 'var(--bad)',
   draft: 'var(--info)',
   locked: 'var(--ok)',
-  accepted: 'var(--ok)'
+  accepted: 'var(--ok)',
+  // Kesehatan model: siap (ok) · sedang didinginkan (warn) · hilang dari katalog (bad).
+  ready: 'var(--ok)',
+  cooling: 'var(--warn)',
+  missing: 'var(--bad)'
 };
 
 export function StatusDot({ status, size = 8, className = '' }) {

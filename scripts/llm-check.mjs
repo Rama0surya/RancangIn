@@ -5,7 +5,16 @@
 // Jalankan: node scripts/llm-check.mjs
 
 import { CFG } from '../server/config.js';
-import { warmUp, tierReport, catalogInfo, streamTier, completeTier, usageSummary } from '../server/llm/router.js';
+import {
+  warmUp,
+  tierReport,
+  catalogInfo,
+  streamTier,
+  completeTier,
+  usageSummary,
+  globalPrefs,
+  setGlobalPrefs
+} from '../server/llm/router.js';
 import { extractJson } from '../server/llm/json.js';
 import { closeDb } from '../server/db.js';
 
@@ -110,6 +119,46 @@ for (const [label, rusak] of SKENARIO) {
   } catch (err) {
     bad(`${label} melempar error, seharusnya mencadang — ${err.message.slice(0, 110)}`);
   }
+}
+
+head('pemberitahuan saat model pilihan dilewati');
+
+// Mencadang saja tidak cukup: dulu penggantian model terjadi tanpa jejak apa pun
+// di layar, sehingga pemakai mengira pilihannya dihormati padahal tidak. Sekarang
+// pilihan yang dilewati wajib menghasilkan event 'fallback' berisi alasannya.
+const semula = globalPrefs();
+try {
+  const MATI = 'openai/gpt-5.4-mini'; // ada di katalog, tapi kuotanya habis
+  setGlobalPrefs({ ...semula, fast: MATI });
+
+  let fallback = null;
+  let dipakai = '';
+  let teks = '';
+
+  for await (const ev of streamTier({
+    tier: 'fast',
+    messages: [{ role: 'user', content: 'Balas satu kata: siap' }],
+    maxTokens: 50,
+    purpose: 'llm-check:fallback-notice'
+  })) {
+    if (ev.type === 'fallback') fallback = ev;
+    else if (ev.type === 'model') dipakai = ev.model;
+    else if (ev.type === 'delta') teks += ev.text;
+    else if (ev.type === 'end') dipakai = ev.model;
+  }
+
+  if (!fallback) bad(`tidak ada event fallback padahal model pilihan (${MATI}) tidak dipakai`);
+  else if (fallback.from !== MATI) bad(`fallback.from salah: ${fallback.from}`);
+  else if (!fallback.to || fallback.to === MATI) bad(`fallback.to salah: ${fallback.to}`);
+  else if (!fallback.reason) bad('fallback tanpa alasan — pemakai tidak tahu kenapa dialihkan');
+  else ok(`${fallback.from} -> ${fallback.to} (${fallback.reason.slice(0, 60)})`);
+
+  if (teks.trim()) ok(`pekerjaan tetap selesai lewat ${dipakai}`);
+  else bad('pengalihan terjadi tapi hasilnya kosong');
+} catch (err) {
+  bad(`pengalihan melempar error, seharusnya tetap selesai — ${err.message.slice(0, 110)}`);
+} finally {
+  setGlobalPrefs(semula); // setelan sungguhan tidak boleh berubah gara-gara pemeriksaan
 }
 
 head('pemakaian tercatat');

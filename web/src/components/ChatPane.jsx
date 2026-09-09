@@ -46,6 +46,11 @@ export default function ChatPane({ planId, onPatched }) {
       { planId, message },
       {
         delta: (d) => setStream((s) => ({ ...s, text: s.text + d.t })),
+        fallback: (d) =>
+          toast.warning(`${d.from} tidak dipakai — ${d.reason}`, {
+            description: `Beralih ke ${d.to}.`,
+            duration: 8000
+          }),
         restart: () => setStream((s) => ({ ...s, text: '' })),
         done: (d) => {
           setStream(null);

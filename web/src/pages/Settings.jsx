@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { KeyRound, Plus, Trash2 } from 'lucide-react';
-import { get, post, del } from '../lib/api.js';
+import { get, post, put, del } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import { relativeTime, credits } from '../lib/format.js';
 import { Field, Modal, Spinner, CopyButton } from '../components/ui.jsx';
+import ModelPicker from '../components/ModelPicker.jsx';
 
 function Section({ title, description, children }) {
   return (
@@ -28,6 +29,30 @@ export default function Settings() {
   const tokens = useQuery({ queryKey: ['cli-tokens'], queryFn: () => get('/api/auth/cli-tokens') });
   const usage = useQuery({ queryKey: ['usage'], queryFn: () => get('/api/usage') });
   const health = useQuery({ queryKey: ['health'], queryFn: () => get('/api/health') });
+  const models = useQuery({ queryKey: ['models'], queryFn: () => get('/api/models') });
+
+  const canEditModels = Boolean(models.data?.canEditGlobal);
+
+  /**
+   * Setelan langsung disimpan begitu dipilih — tidak ada tombol "Simpan".
+   * Pilihannya cuma satu nilai per tier dan efeknya langsung terlihat di baris
+   * yang sama, jadi langkah konfirmasi tambahan tidak menambah kejelasan apa pun.
+   */
+  async function saveTier(tier, model) {
+    const current = Object.fromEntries(
+      Object.entries(models.data?.tiers || {}).map(([t, info]) => [t, info.global])
+    );
+    try {
+      await put('/api/settings/models', { models: { ...current, [tier]: model } });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['models'] }),
+        qc.invalidateQueries({ queryKey: ['health'] })
+      ]);
+      toast.success(model ? `Tier ${tier} memakai ${model}` : `Tier ${tier} kembali ikut .env`);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
 
   async function createToken(e) {
     e.preventDefault();
@@ -107,22 +132,53 @@ export default function Settings() {
         </button>
       </Section>
 
-      <Section title="Model yang dipakai" description="Rantai model diatur lewat .env. Kalau model utama sedang bermasalah, permintaan otomatis jatuh ke cadangan berikutnya.">
-        {health.isLoading ? (
+      <Section
+        title="Model yang dipakai"
+        description="Berlaku untuk semua plan. Model pilihan dicoba lebih dulu; kalau sedang tidak bisa dipakai, permintaan tetap jalan lewat cadangan di .env dan kamu diberi tahu pengalihannya."
+      >
+        {models.isLoading ? (
           <Spinner />
         ) : (
-          <div className="space-y-1.5 text-sm">
-            {Object.entries(health.data?.llm?.tierReady || {}).map(([tier, ready]) => (
-              <div key={tier} className="flex items-center gap-2">
-                <span className="w-20 text-xs text-muted">{tier}</span>
-                <span className={ready > 0 ? 'text-ok' : 'text-bad'}>
-                  {ready > 0 ? `${ready} model siap` : 'tidak ada model siap'}
-                </span>
+          <div className="space-y-4">
+            {Object.entries(models.data?.tiers || {}).map(([tier, info]) => (
+              <div key={tier}>
+                <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                  <label className="label" htmlFor={`tier-${tier}`}>
+                    {tier}
+                  </label>
+                  <span className="text-[0.68rem] text-faint">
+                    {health.data?.llm?.tierReady?.[tier] > 0
+                      ? `${health.data.llm.tierReady[tier]} model siap`
+                      : 'tidak ada model siap'}
+                  </span>
+                </div>
+                <ModelPicker
+                  id={`tier-${tier}`}
+                  title={`Model untuk tier ${tier}`}
+                  note={`Dipakai di: ${info.use}. Model yang sedang habis token tetap bisa dipilih — pilihannya tersimpan dan kembali terpakai begitu penyedianya hidup lagi.`}
+                  value={info.global}
+                  fallbackTo={info.env?.[0] || ''}
+                  fallbackLabel="Ikut .env"
+                  fallbackHint={`Rantai .env: ${(info.env || []).join(' → ')}`}
+                  models={models.data?.models || []}
+                  disabled={!canEditModels}
+                  onChange={(next) => saveTier(tier, next)}
+                />
+                <p className="mt-1.5 text-[0.68rem] leading-relaxed text-faint">{info.use}</p>
               </div>
             ))}
-            <p className="pt-2 text-[0.68rem] text-faint">
+
+            {!canEditModels && (
+              <p className="text-xs text-muted">
+                Hanya admin yang bisa mengubah setelan ini, karena berlaku untuk plan semua orang dan ikut
+                menentukan pemakaian kredit bersama. Untuk satu plan saja, ganti modelnya dari baris tahap di
+                halaman plan.
+              </p>
+            )}
+
+            <p className="text-[0.68rem] text-faint">
               Gateway: <code className="rounded bg-raised px-1">{health.data?.llm?.gateway}</code> ·{' '}
-              {health.data?.llm?.catalog?.size || 0} model di katalog
+              {models.data?.catalog?.size || 0} model di katalog
             </p>
           </div>
         )}

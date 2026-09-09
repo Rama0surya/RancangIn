@@ -244,6 +244,26 @@ const MIGRATIONS = [
     );
     CREATE INDEX idx_interview_plan ON interview_questions(plan_id, round, position);
     `
+  },
+
+  {
+    id: 3,
+    name: 'model-pilihan',
+    sql: `
+    -- Setelan yang boleh diubah dari antarmuka tanpa menyalakan ulang container.
+    -- Bentuk kunci-nilai supaya setelan berikutnya tidak perlu migrasi lagi.
+    -- Kunci yang dipakai sekarang: 'models' -> {"reasoning":..,"draft":..,"fast":..}
+    CREATE TABLE app_settings (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    -- Timpaan model khusus satu plan. JSON dengan bentuk yang sama seperti
+    -- setelan global; kunci yang hilang atau bernilai null berarti "ikut global".
+    -- Plan lama otomatis bernilai '{}', jadi perilakunya persis seperti sebelumnya.
+    ALTER TABLE plans ADD COLUMN model_overrides TEXT NOT NULL DEFAULT '{}';
+    `
   }
 ];
 
