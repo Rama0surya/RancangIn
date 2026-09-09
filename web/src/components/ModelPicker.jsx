@@ -15,23 +15,10 @@
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { Modal, StatusDot, cx } from './ui.jsx';
+import { modelState } from './model-health.js';
 
-/**
- * Ringkas kesehatan satu model jadi warna titik dan satu keterangan pendek.
- *
- * "Siap" hanya diberikan pada model yang PERNAH berhasil dipanggil. Gateway
- * mendaftarkan semua model apa adanya, termasuk yang kreditnya habis, jadi
- * menandai semua yang terdaftar sebagai hijau berarti menjanjikan sesuatu yang
- * tidak bisa dibuktikan sampai model itu benar-benar dicoba.
- */
-export function modelState(entry) {
-  if (!entry) return { tone: 'todo', label: 'belum diketahui' };
-  if (entry.inCatalog === false) return { tone: 'missing', label: 'tidak ada di katalog' };
-  if (entry.cooling) return { tone: 'cooling', label: `sedang dingin ~${entry.coolingSeconds}s` };
-  if (entry.fails && !entry.oks) return { tone: 'cooling', label: 'terakhir dicoba gagal' };
-  if (entry.oks) return { tone: 'ready', label: `terpakai ${entry.oks}x tanpa masalah` };
-  return { tone: 'todo', label: 'terdaftar, belum pernah dipakai' };
-}
+// Diekspor ulang supaya pemanggil lama tetap bisa mengimpornya dari sini.
+export { modelState };
 
 const providerOf = (m) => (m.includes('/') ? m.slice(0, m.indexOf('/')) : 'lain');
 

@@ -95,6 +95,16 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
   });
   const tierInfo = modelsQuery.data?.tiers?.[stage.tier];
 
+  // Model yang kamu minta untuk tier ini: timpaan plan kalau ada, kalau tidak
+  // setelan global. Kosong berarti kamu memang menyerahkannya ke rantai .env.
+  const chosenModel = plan.modelOverrides?.[stage.tier] || tierInfo?.global || null;
+
+  // Pengalihan sudah diberitahukan lewat toast saat terjadi, tapi toast hilang
+  // dalam beberapa detik — sementara tahap bisa berjalan sendiri ketika kamu
+  // sedang melihat layar lain. Tanpa penanda yang menetap, yang tersisa hanyalah
+  // "aku pilih A, kok yang jalan B" tanpa keterangan apa pun.
+  const modelMismatch = Boolean(chosenModel && state.model && state.model !== chosenModel);
+
   /**
    * Timpaan model khusus plan ini. Dikirim utuh, bukan digabung di server, supaya
    * memilih "ikut bawaan" benar-benar menghapus timpaannya alih-alih menyisakan
@@ -327,7 +337,14 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
                 onChange={setStageModel}
               />
             </span>
-            {state.model && <span>terakhir: {state.model}</span>}
+            {state.model &&
+              (modelMismatch ? (
+                <span className="text-warn">
+                  dijalankan {state.model} — bukan {chosenModel} yang kamu pilih
+                </span>
+              ) : (
+                <span>terakhir: {state.model}</span>
+              ))}
           </div>
         </header>
 

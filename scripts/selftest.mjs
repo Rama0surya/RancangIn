@@ -10,6 +10,7 @@ import { normalizeQuestions } from '../server/pipeline/interview.js';
 import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
 import { resolveChain, normalizePrefs } from '../server/llm/chain.js';
 import { pickClientIp, pickSecure } from '../server/lib/net.js';
+import { modelState } from '../web/src/components/model-health.js';
 
 let pass = 0;
 let fail = 0;
@@ -436,6 +437,65 @@ await check('http di belakang proxy tetap tidak aman', () =>
 
 await check('rantai proto memakai potongan pertama', () =>
   eq(pickSecure({ forwardedProto: 'https, http', trustProxy: 1 }), true));
+
+/* ------------------------------------------- components/model-health.js */
+
+// Label ini yang dibaca orang sebelum memilih model. Versi pertamanya menulis
+// "terpakai 1x tanpa masalah" untuk model yang rekam jejaknya 1 berhasil : 2
+// gagal — dan label itu ikut membuat model yang hampir selalu dialihkan terlihat
+// sehat. Uji di bawah menjaga label tidak pernah lagi mengklaim lebih dari data.
+
+head('label kesehatan model');
+
+const tone = (e) => modelState(e).tone;
+const label = (e) => modelState(e).label;
+
+await check('tidak ada datanya sama sekali', () => eq(tone(undefined), 'todo'));
+
+await check('hilang dari katalog ditandai merah', () =>
+  eq(modelState({ inCatalog: false, oks: 9, fails: 0 }), { tone: 'missing', label: 'tidak ada di katalog' }));
+
+await check('sedang didinginkan mengalahkan rekam jejak bagus', () =>
+  eq(tone({ inCatalog: true, cooling: true, coolingSeconds: 42, oks: 99, fails: 0 }), 'cooling'));
+
+await check('terdaftar tapi belum pernah dipakai tidak disebut siap', () => {
+  const s = modelState({ inCatalog: true, oks: 0, fails: 0 });
+  return s.tone === 'todo' && !/siap/i.test(s.label) ? true : JSON.stringify(s);
+});
+
+await check('selalu gagal ditandai merah', () =>
+  eq(modelState({ inCatalog: true, oks: 0, fails: 8 }), { tone: 'missing', label: '8x dicoba, semuanya gagal' }));
+
+await check('mulus sepenuhnya ditandai hijau', () =>
+  eq(modelState({ inCatalog: true, oks: 39, fails: 0 }), {
+    tone: 'ready',
+    label: 'berhasil 39x, belum pernah gagal'
+  }));
+
+// Inilah kasus yang dulu salah: 1 berhasil : 2 gagal pernah berbunyi
+// "terpakai 1x tanpa masalah" dengan titik hijau.
+await check('sering gagal TIDAK pernah disebut tanpa masalah', () => {
+  const s = modelState({ inCatalog: true, oks: 1, fails: 2 });
+  if (s.tone === 'ready') return `masih hijau: ${JSON.stringify(s)}`;
+  if (/tanpa masalah/i.test(s.label)) return `masih mengklaim tanpa masalah: ${s.label}`;
+  return s.label.includes('67%') ? true : `persentase tidak disebut: ${s.label}`;
+});
+
+await check('kegagalan sesekali tetap hijau tapi tetap disebut', () => {
+  const s = modelState({ inCatalog: true, oks: 50, fails: 2 });
+  return s.tone === 'ready' && s.label.includes('gagal 2x') ? true : JSON.stringify(s);
+});
+
+await check('tepat di ambang sudah dianggap sering dialihkan', () =>
+  eq(tone({ inCatalog: true, oks: 8, fails: 2 }), 'cooling'));
+
+await check('tepat di bawah ambang masih hijau', () =>
+  eq(tone({ inCatalog: true, oks: 9, fails: 1 }), 'ready'));
+
+await check('label tidak pernah kosong', () =>
+  [{}, { inCatalog: true }, { oks: 3, fails: 3 }, { cooling: true, coolingSeconds: 5 }].every(
+    (e) => typeof label(e) === 'string' && label(e).length > 3
+  ) || 'ada label kosong');
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);
