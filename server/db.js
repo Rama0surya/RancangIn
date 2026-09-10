@@ -368,6 +368,24 @@ const MIGRATIONS = [
     -- persis seperti sebelum migrasi ini.
     ALTER TABLE workspaces ADD COLUMN principles TEXT NOT NULL DEFAULT '';
     `
+  },
+
+  {
+    id: 8,
+    name: 'pindaian-repo',
+    sql: `
+    -- Ringkasan repo yang sudah ada, dikirim CLI lewat "rancang scan".
+    --
+    -- Sampai sekarang satu-satunya masukan Rancang adalah satu paragraf ide, dan
+    -- seluruh pipeline mengasumsikan proyek dimulai dari nol. Dipakai pada repo
+    -- yang sudah berjalan, hasilnya mengusulkan membangun ulang yang sudah ada,
+    -- memilih stack yang bertabrakan dengan yang terpasang, dan menulis task yang
+    -- menyebut berkas yang tidak pernah ada.
+    --
+    -- Isinya JSON: daftar berkas, manifest, README, dan keterangan git. Kolom
+    -- kosong berarti plan greenfield — perilakunya persis seperti sebelum ini.
+    ALTER TABLE plans ADD COLUMN repo_json TEXT NOT NULL DEFAULT '';
+    `
   }
 ];
 

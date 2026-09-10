@@ -13,6 +13,7 @@ import {
   principlesBlock
 } from './prompts.js';
 import { laporanEars } from './ears.js';
+import { repoBlock } from './repo.js';
 import { buildLock } from './lock.js';
 import { streamTier } from '../llm/router.js';
 import {
@@ -257,11 +258,16 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   // sini supaya tidak ada cabang penyusunan pesan di bawah yang bisa melewatkannya.
   const prinsip = principlesBlock(ctx.principles);
 
+  // Ringkasan kode yang sudah ada. Ditaruh SESUDAH prinsip: prinsip adalah aturan
+  // yang kamu tetapkan, sedangkan ini keadaan yang kebetulan berlaku — kalau
+  // keduanya bertabrakan, yang kamu tetapkan harus menang.
+  const kode = repoBlock(ctx.repo);
+
   // Interogasi mode form punya jalur sendiri: keluarannya JSON terstruktur yang
   // langsung jadi baris pertanyaan, bukan dokumen markdown, jadi tidak lewat pipa
   // streaming teks di bawah.
   if (stageId === 'interrogate' && plan.interview_mode === 'form') {
-    return runInterview({ plan, mode, emit, signal, userId, ctx, extra: joinBlok(prinsip, extra) });
+    return runInterview({ plan, mode, emit, signal, userId, ctx, extra: joinBlok(prinsip, kode, extra) });
   }
 
   // Tahap Audit menerima daftar butir yang belum berbentuk EARS sudah jadi. Dihitung
@@ -278,7 +284,7 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
       addMessage(plan.id, 'interrogate', 'user', message.trim());
     } else {
       clearChannel(plan.id, 'interrogate');
-      addMessage(plan.id, 'interrogate', 'user', joinBlok(prinsip, stage.first(ctx), extra));
+      addMessage(plan.id, 'interrogate', 'user', joinBlok(prinsip, kode, stage.first(ctx), extra));
     }
     messages = chatHistory(plan.id, 'interrogate').map(({ role, content }) => ({ role, content }));
   } else if (mode === 'refine') {
@@ -287,10 +293,10 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     const current = stage.section ? readSection(doc, stage.section) : doc;
     if (!current) throw new Error('Belum ada dokumen untuk direvisi');
     messages = [
-      { role: 'user', content: joinBlok(prinsip, refineInstruction(current, message.trim()), extra) }
+      { role: 'user', content: joinBlok(prinsip, kode, refineInstruction(current, message.trim()), extra) }
     ];
   } else {
-    messages = [{ role: 'user', content: joinBlok(prinsip, stage.first(ctx), extra, ears) }];
+    messages = [{ role: 'user', content: joinBlok(prinsip, kode, stage.first(ctx), extra, ears) }];
   }
 
   emit('start', { stage: stageId, mode, tier: stage.tier });

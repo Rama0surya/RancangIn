@@ -5,6 +5,7 @@ import { Paperclip, Plus, Trash2 } from 'lucide-react';
 import { get, post, patch, del } from '../lib/api.js';
 import { relativeTime } from '../lib/format.js';
 import { Field, EmptyState, Modal, Spinner, ErrorNote, cx } from './ui.jsx';
+import RepoPanel from './RepoPanel.jsx';
 
 const KINDS = [
   { id: 'catatan', label: 'Catatan' },
@@ -13,7 +14,7 @@ const KINDS = [
   { id: 'contoh', label: 'Contoh data' }
 ];
 
-export default function ContextPane({ planId }) {
+export default function ContextPane({ planId, repo = null, onChanged }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ kind: 'catatan', title: '', body: '' });
@@ -56,6 +57,10 @@ export default function ContextPane({ planId }) {
 
   return (
     <div className="mx-auto max-w-3xl">
+      {/* Kode yang sudah ada berdiri di atas bahan konteks biasa: ia bukan bahan
+          bacaan tambahan melainkan keadaan yang membentuk seluruh rencana. */}
+      <RepoPanel planId={planId} repo={repo} onChanged={onChanged} />
+
       <div className="mb-4 flex items-start justify-between gap-4">
         <p className="max-w-xl text-sm leading-relaxed text-muted">
           Bahan di sini ikut dibaca model setiap kali menyusun atau merevisi dokumen, dan saat chat PRD.

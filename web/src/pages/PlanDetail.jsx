@@ -319,7 +319,13 @@ export default function PlanDetail() {
         )}
 
         {view === 'wiki' && <DocsPane plan={plan} />}
-        {view === 'konteks' && <ContextPane planId={planId} />}
+        {view === 'konteks' && (
+          <ContextPane
+            planId={planId}
+            repo={plan.repo}
+            onChanged={() => qc.invalidateQueries({ queryKey: ['plan', planId] })}
+          />
+        )}
         {view === 'chat' && <ChatPane planId={planId} onPatched={refreshBoard} />}
       </div>
 

@@ -244,10 +244,20 @@ export function buildCtx(plan) {
   // pemanggil, supaya tidak ada tahap yang bisa lupa membawanya.
   const ws = get('SELECT principles FROM workspaces WHERE id = ?', plan.workspace_id);
 
+  // Hasil pindaian repo, kalau plan ini menyasar kode yang sudah ada. Alasan
+  // penempatannya sama: satu tempat, tidak ada tahap yang bisa melewatkannya.
+  let repo = null;
+  try {
+    repo = plan.repo_json ? JSON.parse(plan.repo_json) : null;
+  } catch {
+    repo = null; // kolom rusak diperlakukan sebagai plan greenfield
+  }
+
   return {
     idea: plan.idea,
     name: plan.name,
     principles: (ws?.principles || '').trim(),
+    repo,
     // Stack yang sudah diputuskan pengguna. Jadi batasan keras di tahap 3, bukan
     // sekadar bahan pertimbangan.
     stackNote: plan.stack_note || '',

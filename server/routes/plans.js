@@ -36,6 +36,7 @@ import {
   ALLOWED_FILES
 } from '../pipeline/documents.js';
 import { normalizePrefs } from '../llm/router.js';
+import { normalizeScan, repoSummary } from '../pipeline/repo.js';
 import { run, nowIso } from '../db.js';
 
 export function register(router) {
@@ -257,6 +258,35 @@ export function register(router) {
     writeDoc(plan.id, path, String(content ?? ''), { source: 'manual' });
     run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
     json(res, 200, { ok: true, docs: listDocs(plan.id) });
+  });
+
+  /* --------------------------------------------------- pindaian repo */
+
+  /**
+   * Terima ringkasan repo dari `rancang scan`.
+   *
+   * Yang dikirim CLI bukan isi kode, melainkan bentuknya: daftar berkas, manifest,
+   * README, dan keterangan git. Menaruh isi kode di sini akan meledakkan prompt
+   * setiap tahap tanpa menambah keputusan yang bisa diambil.
+   */
+  router.put('/api/plans/:id/repo', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const body = await readJson(req);
+
+    const scan = normalizeScan(body?.scan ?? body);
+    if (!scan.files.length) throw badRequest('Pindaian tidak berisi satu berkas pun');
+
+    run('UPDATE plans SET repo_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(scan), nowIso(), plan.id);
+    json(res, 200, { repo: repoSummary(scan) });
+  });
+
+  /** Lepaskan plan dari repo — kembali diperlakukan sebagai proyek baru. */
+  router.del('/api/plans/:id/repo', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    run("UPDATE plans SET repo_json = '', updated_at = ? WHERE id = ?", nowIso(), plan.id);
+    json(res, 200, { repo: null });
   });
 
   /* ------------------------------------------------- riwayat dokumen */

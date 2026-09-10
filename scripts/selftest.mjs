@@ -14,6 +14,7 @@ import { pickClientIp, pickSecure } from '../server/lib/net.js';
 import { modelState } from '../web/src/components/model-health.js';
 import { diffLines, ringkas } from '../web/src/lib/diff.js';
 import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/pipeline/ears.js';
+import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSummary } from '../server/pipeline/repo.js';
 
 let pass = 0;
 let fail = 0;
@@ -812,6 +813,163 @@ await check('semua butir sesuai menghasilkan laporan positif', () => {
 });
 
 await check('masukan kosong tidak melempar', () => eq(periksaEars(undefined).total, 0));
+
+/* ----------------------------------------------------- pipeline/repo.js */
+
+// Ringkasan ini ikut di SETIAP tahap. Kalau ia salah menyebut stack yang
+// terpasang, seluruh sebelas dokumen ikut salah — dan salahnya terlihat
+// meyakinkan, karena angkanya datang dari repo sungguhan.
+
+head('pembersihan hasil pindaian repo');
+
+const PKG = JSON.stringify({
+  dependencies: { express: '^4', pg: '^8', 'tak-dikenal-xyz': '^1' },
+  devDependencies: { vitest: '^1', typescript: '^5' },
+  scripts: { test: 'vitest run', dev: 'node src/index.js' }
+});
+
+const SCAN = {
+  root: 'toko',
+  files: [
+    { path: 'src/index.js', bytes: 100 },
+    { path: 'src/db.js', bytes: 50 },
+    { path: 'web/app.jsx', bytes: 70 }
+  ],
+  manifests: { 'package.json': PKG, 'rahasia.env': 'JANGAN IKUT' },
+  readme: '# Toko',
+  git: { branch: 'main', commit: 'abc123', remote: 'git@contoh:toko.git' }
+};
+
+await check('pindaian normal terbaca utuh', () => eq(normalizeScan(SCAN).files.length, 3));
+
+// Manifest di luar daftar putih adalah jalur bocornya berkas rahasia ke prompt.
+await check('manifest di luar daftar izin dibuang', () =>
+  eq(Object.keys(normalizeScan(SCAN).manifests), ['package.json']));
+
+await check('path windows dinormalkan jadi garis miring', () => {
+  const n = normalizeScan({ files: [{ path: 'src\\lib\\a.js', bytes: 1 }] });
+  return eq(n.files[0].path, 'src/lib/a.js');
+});
+
+await check('path keluar folder ditolak', () => {
+  const n = normalizeScan({ files: [{ path: '../../etc/passwd', bytes: 1 }, { path: 'ok.js', bytes: 1 }] });
+  return eq(n.files.map((f) => f.path), ['ok.js']);
+});
+
+await check('masukan sampah tidak melempar', () =>
+  eq(normalizeScan(null).files.length, 0) === true && eq(normalizeScan('bukan objek').files.length, 0));
+
+head('pembacaan dependency dan perintah');
+
+await check('dependency dikenal diberi label', () => {
+  const d = dependencies(normalizeScan(SCAN).manifests);
+  return ['Express', 'PostgreSQL', 'Vitest', 'TypeScript'].every((x) => d.dikenal.includes(x))
+    ? true
+    : JSON.stringify(d.dikenal);
+});
+
+// Membuang yang tidak dikenal berarti menebak "tidak penting" — lebih berbahaya
+// daripada sedikit derau di prompt.
+await check('dependency tak dikenal tetap dibawa', () =>
+  eq(dependencies(normalizeScan(SCAN).manifests).lain.includes('tak-dikenal-xyz'), true));
+
+await check('manifest rusak tidak menggagalkan pembacaan', () =>
+  eq(dependencies({ 'package.json': '{bukan json' }).dikenal.length, 0));
+
+await check('requirements.txt terbaca', () => {
+  const d = dependencies({ 'requirements.txt': '# komentar\nDjango==4.2\npytest>=7\n' });
+  return d.dikenal.includes('Django') && d.dikenal.includes('pytest') ? true : JSON.stringify(d.dikenal);
+});
+
+await check('scripts terbaca dari package.json', () =>
+  eq(Object.keys(scripts(normalizeScan(SCAN).manifests)), ['test', 'dev']));
+
+head('ringkasan susunan repo');
+
+await check('sebaran bahasa dihitung dari ekstensi', () => {
+  const b = bahasa(SCAN.files);
+  return b[0][0] === 'js' && b[0][1] === 2 ? true : JSON.stringify(b);
+});
+
+await check('folder tingkat atas diringkas beserta jumlahnya', () => {
+  const l = layout(SCAN.files);
+  return l.find(([d]) => d === 'src/')?.[1] === 2 ? true : JSON.stringify(l);
+});
+
+await check('berkas di akar diberi label sendiri', () =>
+  eq(layout([{ path: 'index.js', bytes: 1 }])[0][0], '(akar)'));
+
+head('blok prompt kode yang sudah ada');
+
+await check('pindaian kosong menghasilkan blok kosong', () => eq(repoBlock(null), '') === true && eq(repoBlock({ files: [] }), ''));
+
+// Tanpa aturannya, model membaca daftar berkas lalu tetap menulis rencana
+// seolah proyeknya baru.
+await check('blok memuat aturan, bukan cuma fakta', () => {
+  const b = repoBlock(normalizeScan(SCAN));
+  return /JANGAN merancang ulang/.test(b) && /Dilarang mengarang path/.test(b) ? true : b.slice(0, 120);
+});
+
+await check('blok menyebut stack yang terpasang', () =>
+  eq(/Express/.test(repoBlock(normalizeScan(SCAN))), true));
+
+await check('blok menyebut perintah yang tersedia', () =>
+  eq(/vitest run/.test(repoBlock(normalizeScan(SCAN))), true));
+
+await check('repo kecil ditulis berkas per berkas', () =>
+  eq(/src\/index\.js/.test(repoBlock(normalizeScan(SCAN))), true));
+
+// Repo besar tidak boleh menghabiskan jendela konteks tiap tahap.
+await check('repo besar diringkas jadi susunan folder', () => {
+  const banyak = { files: Array.from({ length: 900 }, (_, i) => ({ path: `src/m${i}/a.js`, bytes: 1 })) };
+  const b = repoBlock(normalizeScan(banyak));
+  return /Susunan folder/.test(b) && b.length < 6100 ? true : `panjang=${b.length}`;
+});
+
+await check('blok tidak pernah melewati anggaran', () => {
+  const raksasa = {
+    files: Array.from({ length: 130 }, (_, i) => ({ path: 'a'.repeat(90) + i + '.js', bytes: 1 })),
+    readme: 'x'.repeat(3000)
+  };
+  return eq(repoBlock(normalizeScan(raksasa)).length <= 6100, true);
+});
+
+// README adalah satu-satunya keterangan tentang APA proyek ini dan kenapa ia
+// dibangun begitu. Kalau ia yang dikorbankan saat anggaran habis, blok ini jadi
+// daftar berkas tanpa makna — dan itu yang terjadi sebelum urutannya dibalik.
+await check('README diprioritaskan di atas daftar berkas', () => {
+  const banyak = {
+    files: Array.from({ length: 120 }, (_, i) => ({ path: `src/modul-${i}/berkas-panjang-sekali.js`, bytes: 1 })),
+    readme: 'PENANDA README ' + 'x'.repeat(1500)
+  };
+  const b = repoBlock(normalizeScan(banyak));
+  const iR = b.indexOf('PENANDA README');
+  const iD = b.indexOf('Seluruh berkas');
+  return iR > -1 && iD > -1 && iR < iD ? true : `readme@${iR} daftar@${iD}`;
+});
+
+await check('daftar dipotong di batas baris, bukan di tengah path', () => {
+  const banyak = {
+    files: Array.from({ length: 130 }, (_, i) => ({ path: `src/modul-${i}/berkas-yang-namanya-panjang.js`, bytes: 1 })),
+    readme: 'y'.repeat(2000)
+  };
+  const b = repoBlock(normalizeScan(banyak));
+  if (!/daftar berkas dipotong/.test(b)) return 'daftar tidak dipotong sama sekali';
+  const sebelum = b.split('… (daftar berkas dipotong)')[0];
+  const akhir = sebelum.trimEnd().split('\n').pop().trim();
+  return akhir.endsWith('.js') ? true : `baris terakhir separuh: ${akhir}`;
+});
+
+head('ringkasan untuk antarmuka');
+
+await check('ringkasan null untuk plan tanpa repo', () => eq(repoSummary(null), null));
+
+await check('ringkasan memuat yang dibutuhkan layar', () => {
+  const r = repoSummary(normalizeScan(SCAN));
+  return r.files === 3 && r.branch === 'main' && r.detected.includes('Express') && r.scripts.includes('test')
+    ? true
+    : JSON.stringify(r);
+});
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

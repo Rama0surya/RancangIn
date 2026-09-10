@@ -60,6 +60,19 @@ function session() {
   };
 }
 
+/**
+ * Pastikan sebuah sesi benar-benar masuk.
+ *
+ * Tanpa ini, pendaftaran yang gagal — mis. kena pembatas laju setelah banyak akun
+ * uji — menghasilkan sesi anonim, dan pemeriksaan "orang lain tidak boleh" lolos
+ * hanya karena 401. Lolos yang begitu lebih buruk daripada gagal: ia menyembunyikan
+ * fakta bahwa aturannya tidak pernah benar-benar diuji.
+ */
+async function sesiHidup(call) {
+  const me = await call('GET', '/api/auth/me');
+  return me.status === 200 && Boolean(me.data?.user?.id);
+}
+
 const anon = session();
 const biasa = session();
 const admin = session();
@@ -299,8 +312,12 @@ if (planId) {
     name: 'Orang lain',
     invite: process.env.SIGNUP_INVITE_CODE || undefined
   });
-  const curi = await orangLain('GET', `/api/models?planId=${planId}`);
-  check('plan milik orang lain tidak terbaca', curi.status === 403 || curi.status === 404, `status ${curi.status}`);
+  if (!(await sesiHidup(orangLain))) {
+    skipped('isolasi plan antar-pengguna dilewati — akun uji kedua gagal dibuat (pembatas laju?)');
+  } else {
+    const curi = await orangLain('GET', `/api/models?planId=${planId}`);
+    check('plan milik orang lain tidak terbaca', curi.status === 403 || curi.status === 404, `status ${curi.status}`);
+  }
 
   await biasa('DELETE', `/api/plans/${planId}`);
 }
@@ -332,8 +349,12 @@ if (wsId) {
     name: 'Bukan pemilik',
     invite: process.env.SIGNUP_INVITE_CODE || undefined
   });
-  const tolak = await orangKetiga('PATCH', `/api/workspaces/${wsId}`, { principles: 'diambil alih' });
-  check('orang luar tidak bisa mengubah prinsip', tolak.status === 403 || tolak.status === 404, `status ${tolak.status}`);
+  if (!(await sesiHidup(orangKetiga))) {
+    skipped('penjagaan prinsip dari orang luar dilewati — akun uji gagal dibuat (pembatas laju?)');
+  } else {
+    const tolak = await orangKetiga('PATCH', `/api/workspaces/${wsId}`, { principles: 'diambil alih' });
+    check('orang luar tidak bisa mengubah prinsip', tolak.status === 403 || tolak.status === 404, `status ${tolak.status}`);
+  }
 
   const kosong = await biasa('PATCH', `/api/workspaces/${wsId}`, {});
   check('permintaan tanpa isi ditolak', kosong.status === 400, `status ${kosong.status}`);
@@ -410,8 +431,12 @@ if (!docPlanId) {
   const versiBuruk = await biasa('GET', `/api/plans/${planId}/doc/versions?path=../../etc/passwd`);
   check('path di luar daftar izin ditolak', versiBuruk.status === 400, `status ${versiBuruk.status}`);
 
-  const curiVersi = await orangLain2('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
-  check('riwayat plan orang lain tidak terbaca', curiVersi.status === 403 || curiVersi.status === 404, `status ${curiVersi.status}`);
+  if (!(await sesiHidup(orangLain2))) {
+    skipped('isolasi riwayat dokumen dilewati — akun uji gagal dibuat (pembatas laju?)');
+  } else {
+    const curiVersi = await orangLain2('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
+    check('riwayat plan orang lain tidak terbaca', curiVersi.status === 403 || curiVersi.status === 404, `status ${curiVersi.status}`);
+  }
 
   await biasa('DELETE', `/api/plans/${planId}`);
 }

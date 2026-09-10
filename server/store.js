@@ -6,6 +6,7 @@ import { all, get, run, tx, newId, nowIso, slugify, uniqueSlug } from './db.js';
 import { forbidden, notFound, badRequest } from './lib/http.js';
 import { ensureStages, stageStates } from './pipeline/stages.js';
 import { listDocs, progressFromTasks, writeDoc } from './pipeline/documents.js';
+import { repoSummary } from './pipeline/repo.js';
 
 /* ------------------------------------------------------------ workspace */
 
@@ -214,6 +215,9 @@ export function publicPlan(plan) {
     interviewMode: plan.interview_mode || 'form',
     stackNote: plan.stack_note || '',
     modelOverrides: parseJson(plan.model_overrides, {}),
+    // null berarti plan greenfield. Ringkasan saja, bukan seluruh pindaian:
+    // daftar berkas utuh tidak ada gunanya di payload halaman plan.
+    repo: repoSummary(parseJson(plan.repo_json, null)),
     shareSlug: plan.share_slug || null,
     createdAt: plan.created_at,
     updatedAt: plan.updated_at,

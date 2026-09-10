@@ -370,6 +370,7 @@ ${C.bold('rancang')} — jembatan antara plan dan repo kamu
 
   ${C.bold('rancang plans')}                  daftar plan yang bisa kamu akses
   ${C.bold('rancang pull')} <planId>          tulis docs/ dan CLAUDE.md ke folder ini
+  ${C.bold('rancang scan')} <planId>          kirim ringkasan repo ini supaya plan tahu kode yang ada
 
   ${C.bold('rancang tasks')} [--status todo] [-v]
   ${C.bold('rancang show')}  <T-xx>           tampilkan detail satu task
@@ -384,7 +385,173 @@ Perubahan status langsung terlihat di papan Kanban dan roadmap yang sedang terbu
 Variabel lingkungan: RANCANG_URL, RANCANG_TOKEN (menang atas ~/.rancang/config.json)
 `;
 
-/* --------------------------------------------------------------- utama */
+/* ---------------------------------------------------------------- scan */
+
+// Folder yang tidak pernah berisi keputusan perancangan, hanya hasil dan cache.
+// Melewatinya bukan sekadar penghematan: satu folder node_modules saja bisa
+// berisi puluhan ribu berkas dan menenggelamkan seluruh susunan repo aslinya.
+const LEWATI = new Set([
+  'node_modules', '.git', 'dist', 'build', 'out', 'target', 'vendor',
+  '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', 'coverage',
+  '__pycache__', '.venv', 'venv', '.idea', '.vscode', '.pytest_cache',
+  'bin', 'obj', 'Pods', '.gradle', '.mypy_cache'
+]);
+
+// Berkas biner dan turunan build tidak memberi tahu apa pun soal rancangan.
+const EKSTENSI_LEWATI = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'svg', 'bmp', 'avif',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'mp4', 'mp3', 'wav', 'mov', 'webm', 'pdf',
+  'zip', 'tar', 'gz', 'rar', '7z', 'jar', 'war',
+  'exe', 'dll', 'so', 'dylib', 'wasm', 'class', 'pyc',
+  'db', 'sqlite', 'sqlite3', 'lock', 'map'
+]);
+
+const MANIFEST_CLI = [
+  'package.json', 'requirements.txt', 'pyproject.toml', 'go.mod', 'Cargo.toml',
+  'composer.json', 'Gemfile', 'pom.xml', 'build.gradle', 'docker-compose.yml', 'Dockerfile'
+];
+
+const BATAS_BERKAS = 4000;
+
+/** Jelajahi folder, kembalikan daftar berkas beserta ukurannya. */
+async function jelajah(akar) {
+  const keluar = [];
+  const antre = [''];
+
+  while (antre.length && keluar.length < BATAS_BERKAS) {
+    const relatif = antre.shift();
+    let isi;
+    try {
+      isi = await fsp.readdir(path.join(akar, relatif), { withFileTypes: true });
+    } catch {
+      continue; // folder tanpa izin baca dilewati, bukan menggagalkan pindaian
+    }
+
+    for (const d of isi) {
+      if (d.name.startsWith('.') && d.name !== '.github') continue;
+      if (LEWATI.has(d.name)) continue;
+
+      const rel = relatif ? `${relatif}/${d.name}` : d.name;
+      if (d.isDirectory()) {
+        antre.push(rel);
+        continue;
+      }
+      if (!d.isFile()) continue;
+
+      const ext = (rel.split('.').pop() || '').toLowerCase();
+      if (rel.includes('.') && EKSTENSI_LEWATI.has(ext)) continue;
+
+      try {
+        const st = await fsp.stat(path.join(akar, rel));
+        keluar.push({ path: rel, bytes: st.size });
+      } catch {
+        /* berkas hilang di tengah jelajah */
+      }
+      if (keluar.length >= BATAS_BERKAS) break;
+    }
+  }
+
+  return keluar.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+async function bacaKalauAda(file, batas = 4000) {
+  try {
+    const isi = await fsp.readFile(file, 'utf8');
+    return isi.length > batas ? isi.slice(0, batas) : isi;
+  } catch {
+    return null;
+  }
+}
+
+/** Keterangan git dibaca dari berkas .git, bukan dengan menjalankan git. */
+async function infoGit(akar) {
+  const head = await bacaKalauAda(path.join(akar, '.git', 'HEAD'), 200);
+  if (!head) return {};
+
+  const cabang = /ref:\s*refs\/heads\/(.+)/.exec(head.trim())?.[1] || '';
+  let commit = head.trim();
+  if (cabang) {
+    commit = (await bacaKalauAda(path.join(akar, '.git', 'refs', 'heads', cabang), 60))?.trim() || '';
+  }
+
+  const cfg = (await bacaKalauAda(path.join(akar, '.git', 'config'), 4000)) || '';
+  const remote = /url\s*=\s*(.+)/.exec(cfg)?.[1]?.trim() || '';
+
+  return { branch: cabang, commit: commit.slice(0, 40), remote };
+}
+
+/**
+ * Kirim ringkasan repo ini ke sebuah plan.
+ *
+ * Yang dikirim BENTUK repo, bukan isi kodenya: daftar berkas, manifest, README,
+ * dan keterangan git. Isi kode akan meledakkan prompt setiap tahap tanpa menambah
+ * satu pun keputusan yang bisa diambil dari sana.
+ */
+async function cmdScan(rest, flags) {
+  const planId = rest[0] || readJson(REPO_CFG)?.planId;
+  if (!planId) {
+    die('Sebutkan plan-nya: rancang scan <planId>   (lihat daftarnya: rancang plans)');
+  }
+
+  const akar = path.resolve(flags.dir || '.');
+  console.log(`\n  Memindai ${akar}`);
+
+  const files = await jelajah(akar);
+  if (!files.length) die('Tidak ada berkas yang bisa dipindai di folder ini.');
+  if (files.length >= BATAS_BERKAS) {
+    console.log(C.yellow(`  Berhenti di ${BATAS_BERKAS} berkas — repo ini besar, ringkasannya tetap dibuat.`));
+  }
+
+  // Manifest dicari di akar DAN di subfolder. Membatasinya ke akar pernah membuat
+  // seluruh dependency sebuah repo tidak terbaca: package.json akarnya kosong,
+  // sementara framework-nya terdaftar di web/package.json.
+  const manifests = {};
+  const kandidat = new Set();
+  for (const nama of MANIFEST_CLI) kandidat.add(nama);
+  for (const f of files) {
+    if (MANIFEST_CLI.includes(f.path.split('/').pop()) && f.path.split('/').length <= 4) {
+      kandidat.add(f.path);
+    }
+  }
+  for (const rel of [...kandidat].slice(0, 12)) {
+    const isi = await bacaKalauAda(path.join(akar, rel));
+    if (isi !== null) manifests[rel] = isi;
+  }
+
+  let readme = null;
+  for (const nama of ['README.md', 'readme.md', 'README.MD', 'README']) {
+    readme = await bacaKalauAda(path.join(akar, nama), 2500);
+    if (readme !== null) break;
+  }
+
+  const scan = {
+    root: path.basename(akar),
+    files,
+    manifests,
+    readme: readme || '',
+    git: await infoGit(akar)
+  };
+
+  const { repo } = await call('PUT', `/api/plans/${planId}/repo`, { scan });
+
+  console.log(`  ${files.length} berkas, ${Object.keys(manifests).length} manifest${readme ? ', README terbaca' : ''}`);
+  if (repo?.detected?.length) console.log(`  Terdeteksi: ${repo.detected.join(', ')}`);
+  if (repo?.scripts?.length) console.log(`  Perintah  : ${repo.scripts.join(', ')}`);
+
+  // Diikat ke folder ini juga, supaya perintah berikutnya tidak perlu id lagi.
+  const lokal = readJson(REPO_CFG) || {};
+  await fsp.writeFile(
+    path.join(akar, REPO_CFG),
+    JSON.stringify({ ...lokal, planId, url: config().url }, null, 2) + '\n',
+    'utf8'
+  );
+
+  console.log(C.green('\n  Terkirim.') + ' Tahap yang dijalankan setelah ini tahu kode yang sudah ada.');
+  console.log(C.dim('  Jalankan ulang setelah repo berubah banyak.\n'));
+}
+
+/* ---------------------------------------------------------------- utama */
 
 const { flags, rest } = parseArgs(process.argv.slice(2));
 const [command, ...args] = rest;
@@ -405,6 +572,9 @@ try {
       break;
     case 'pull':
       await cmdPull(args, flags);
+      break;
+    case 'scan':
+      await cmdScan(args, flags);
       break;
     case 'tasks':
       await cmdTasks(flags);
