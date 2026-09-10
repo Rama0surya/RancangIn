@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Uji end-to-end terhadap server yang sedang berjalan: daftar, buat plan, jalankan
-// sepuluh tahap, urai fitur dan task, ubah status, ekspor, lalu berbagi.
+// seluruh tahap, urai fitur dan task, ubah status, ekspor, lalu berbagi.
 //
 //   BASE_URL=http://127.0.0.1:8711 node scripts/smoke.mjs
 //
@@ -49,14 +49,26 @@ async function api(method, path, body) {
   return data;
 }
 
-/** Jalankan satu tahap dan tunggu event `done` dari aliran SSE. */
+/**
+ * Jalankan satu tahap dan tunggu event `done`.
+ *
+ * Dua langkah, bukan satu: POST /run cuma menyalakan pekerjaannya dan membalas
+ * seketika, lalu GET /run-stream mengintipnya. Pemisahan itulah yang membuat
+ * generate selamat ketika penontonnya pergi — menutup aliran tidak lagi
+ * membatalkan apa pun.
+ */
 async function runStage(planId, stage, { mode = 'run', message = '' } = {}) {
-  const res = await fetch(`${BASE}/api/plans/${planId}/run`, {
+  const mulai = await fetch(`${BASE}/api/plans/${planId}/run`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-rancang-client': 'smoke', cookie },
     body: JSON.stringify({ stage, mode, message })
   });
-  if (!res.ok) throw new Error(`run ${stage} -> HTTP ${res.status}`);
+  if (!mulai.ok) throw new Error(`run ${stage} -> HTTP ${mulai.status}`);
+
+  const res = await fetch(`${BASE}/api/plans/${planId}/run-stream?stage=${encodeURIComponent(stage)}`, {
+    headers: { 'x-rancang-client': 'smoke', cookie }
+  });
+  if (!res.ok) throw new Error(`run-stream ${stage} -> HTTP ${res.status}`);
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -84,6 +96,14 @@ async function runStage(planId, stage, { mode = 'run', message = '' } = {}) {
       else if (ev === 'restart') chars = 0;
       else if (ev === 'done') done = data;
       else if (ev === 'error') error = data.message;
+      // Potret awal: kalau tahapnya sudah rampung sebelum aliran ini terbuka,
+      // hasilnya sudah ada di sini dan tidak akan terbit lagi sebagai event.
+      else if (ev === 'snapshot' && data) {
+        if (data.model) model = data.model;
+        if (data.text) chars = data.text.length;
+        if (data.done) done = data.done;
+        if (data.error) error = data.error;
+      }
     }
   }
 
@@ -164,10 +184,10 @@ try {
   process.exit(1);
 }
 
-head('sepuluh tahap');
+head('seluruh tahap');
 const STAGES = [
   'interrogate', 'brief', 'stack', 'features', 'flows',
-  'schema', 'contract', 'audit', 'tasks', 'agentkit'
+  'schema', 'contract', 'design', 'audit', 'tasks', 'agentkit'
 ];
 
 for (const stage of STAGES) {

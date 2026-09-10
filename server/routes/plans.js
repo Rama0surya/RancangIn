@@ -21,7 +21,9 @@ import {
   tasksOf,
   subfeaturesForPlan
 } from '../store.js';
-import { STAGE_META, STAGE_BY_ID, runStage, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
+import { STAGE_META, STAGE_BY_ID, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
+import { startJob, stopJob, getJob, snapshotOf, publicJob, runningJobFor } from '../pipeline/jobs.js';
+import { subscribe } from '../lib/bus.js';
 import { readDoc, writeDoc, isAllowedFile, listDocs, ALLOWED_FILES } from '../pipeline/documents.js';
 import { normalizePrefs } from '../llm/router.js';
 import { run, nowIso } from '../db.js';
@@ -82,7 +84,10 @@ export function register(router) {
     json(res, 200, {
       plan: publicPlan(plan),
       stageMeta: STAGE_META,
-      interrogation: chatHistory(plan.id, 'interrogate')
+      interrogation: chatHistory(plan.id, 'interrogate'),
+      // Halaman yang baru dimuat perlu tahu ada tahap yang masih berjalan, supaya
+      // ia menyambung ke sana alih-alih menampilkan tombol "Jalankan tahap ini".
+      running: runningJobFor(plan.id)
     });
   });
 
@@ -120,7 +125,15 @@ export function register(router) {
 
   /* ---------------------------------------------------------- jalankan tahap */
 
-  // SSE: potongan jawaban model diteruskan apa adanya ke browser.
+  // Menjalankan tahap dan MENGINTIP tahap yang berjalan kini dua hal terpisah.
+  //
+  // Dulu keduanya satu: /run adalah aliran SSE, dan pekerjaannya dibatalkan begitu
+  // aliran itu tutup. Akibatnya pindah tab di dalam aplikasi — yang meng-unmount
+  // StagesView dan menutup fetch-nya — membunuh generate di tengah jalan. Sekarang
+  // /run cuma menyalakan pekerjaan lalu membalas seketika, dan /run-stream adalah
+  // jendela yang boleh dibuka-tutup sesuka hati tanpa menyentuh pekerjaannya.
+
+  /** Nyalakan sebuah tahap. Membalas JSON seketika, bukan aliran. */
   router.post('/api/plans/:id/run', async (req, res, { params }) => {
     const user = requireUser(req);
     const plan = planFor(user, params.id);
@@ -128,22 +141,70 @@ export function register(router) {
 
     if (!STAGE_BY_ID[stage]) throw badRequest('Tahap tidak dikenal');
 
+    const job = startJob({
+      plan,
+      stageId: stage,
+      mode: mode || 'run',
+      message: message || '',
+      userId: user.id
+    });
+
+    json(res, 202, { job: publicJob(job) });
+  });
+
+  /**
+   * Ikuti tahap yang sedang berjalan.
+   *
+   * Potret dikirim lebih dulu supaya tab yang baru menyambung langsung melihat
+   * teks yang sudah terkumpul, bukan mulai dari layar kosong. Menutup koneksi ini
+   * HANYA berhenti berlangganan — pekerjaannya jalan terus.
+   */
+  router.get('/api/plans/:id/run-stream', (req, res, { params, url }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const stage = url.searchParams.get('stage') || '';
+    if (!STAGE_BY_ID[stage]) throw badRequest('Tahap tidak dikenal');
+
     const sse = openSse(req, res);
-    try {
-      await runStage({
-        plan,
-        stageId: stage,
-        mode: mode || 'run',
-        message: message || '',
-        emit: sse.emit,
-        signal: sse.signal,
-        userId: user.id
-      });
-    } catch (err) {
-      if (!sse.closed) sse.emit('error', { message: err.message || 'Tahap gagal dijalankan' });
-    } finally {
+    const job = getJob(plan.id, stage);
+
+    sse.emit('snapshot', snapshotOf(job));
+
+    // Tidak ada yang berjalan dan tidak ada sisa hasil: tutup, jangan biarkan
+    // peramban menahan koneksi yang tidak akan pernah mengirim apa-apa.
+    if (!job) return sse.close();
+
+    const off = subscribe(plan.id, ({ event, payload }) => {
+      if (event === 'stage.event') {
+        if (payload.stage !== stage) return;
+        if (!sse.emit(payload.event, payload.data)) off();
+        return;
+      }
+      if (event === 'stage.finished' && payload.stage === stage) {
+        sse.emit('finished', payload);
+        off();
+        sse.close();
+      }
+    });
+
+    sse.signal.addEventListener('abort', off, { once: true });
+
+    // Job yang sudah selesai sebelum koneksi ini dibuka tidak akan menerbitkan
+    // event lagi; potret di atas sudah memuat hasilnya, jadi cukup ditutup.
+    if (job.status !== 'running') {
+      off();
       sse.close();
     }
+  });
+
+  /** Hentikan tahap yang sedang berjalan. Satu-satunya cara membatalkan. */
+  router.post('/api/plans/:id/stop', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { stage } = await readJson(req);
+    if (!STAGE_BY_ID[stage]) throw badRequest('Tahap tidak dikenal');
+
+    json(res, 200, { job: stopJob(plan.id, stage) });
   });
 
   router.post('/api/plans/:id/lock', async (req, res, { params }) => {

@@ -38,6 +38,7 @@ export const DOC_LABEL = {
   'docs/03-tasks.md': 'Daftar task',
   'docs/04-audit.md': 'Audit',
   'docs/05-kickoff.md': 'Prompt pembuka',
+  'docs/06-design.md': 'Prompt desain UI',
   'docs/progress.md': 'Progress',
   'CLAUDE.md': 'Aturan agent'
 };

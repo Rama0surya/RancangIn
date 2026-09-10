@@ -4,7 +4,7 @@
 // Dua keputusan yang membentuk komponen ini:
 //
 // 1. Model yang sedang mati TIDAK disembunyikan dan TETAP bisa dipilih. Penyedia
-//    di gateway ini kehabisan token lalu terisi lagi; menghilangkan pilihannya
+//    di gateway ini kehabisan saldo lalu terisi lagi; menghilangkan pilihannya
 //    hanya membuat orang mengira modelnya lenyap. Yang ditampilkan justru
 //    keadaannya, supaya pilihan diambil sadar.
 //

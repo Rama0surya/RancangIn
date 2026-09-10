@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 // Kenapa bentuknya begini
 //
-// Metafora inti aplikasi ini adalah tangga: sepuluh tahap yang dinaiki satu per
+// Metafora inti aplikasi ini adalah tangga: tahap-tahap yang dinaiki satu per
 // satu dan dikunci sebelum lanjut. Kelas .ladder dan komponen Ladder di
 // StagesView sudah memakai bahasa itu, jadi lambangnya ikut — bukan inisial.
 //

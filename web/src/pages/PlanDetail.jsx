@@ -52,7 +52,11 @@ export default function PlanDetail() {
 
   const planQuery = useQuery({
     queryKey: ['plan', planId],
-    queryFn: () => get(`/api/plans/${planId}`)
+    queryFn: () => get(`/api/plans/${planId}`),
+    // Selagi ada tahap berjalan, tanyakan berkala supaya penanda "sedang jalan" di
+    // tab ikut padam begitu pekerjaannya selesai — termasuk ketika yang menonton
+    // adalah tab lain yang tidak berlangganan aliran tahap itu.
+    refetchInterval: (q) => (q.state.data?.running ? 10000 : false)
   });
 
   const boardQuery = useQuery({
@@ -99,7 +103,10 @@ export default function PlanDetail() {
     });
   }, [planId, refreshBoard, qc]);
 
-  const plan = planQuery.data?.plan;
+  // `running` dilaporkan di samping plan, tapi StagesView memperlakukannya sebagai
+  // bagian dari keadaan plan — di situlah ia dipakai untuk menyambung kembali.
+  const running = planQuery.data?.running || null;
+  const plan = planQuery.data?.plan ? { ...planQuery.data.plan, running } : undefined;
   const stageMeta = planQuery.data?.stageMeta || [];
   const board = boardQuery.data || { features: [], subfeatures: [], tasks: [], counts: {} };
 
@@ -203,6 +210,10 @@ export default function PlanDetail() {
         className="mt-5"
         tabs={VIEWS.map((v) => ({
           ...v,
+          // Sejak generate tidak lagi mati saat ditinggalkan, pengguna bisa
+          // berpindah tab selagi model menulis — dan tanpa penanda ini ia tidak
+          // punya cara tahu pekerjaannya masih hidup.
+          busy: v.id === 'tahap' && Boolean(running),
           count:
             v.id === 'task' ? board.tasks.length || undefined : v.id === 'wiki' ? plan.docs.length || undefined : undefined
         }))}

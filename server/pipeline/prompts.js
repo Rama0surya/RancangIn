@@ -255,8 +255,62 @@ ${NO_PREAMBLE}`,
   },
 
   {
-    id: 'audit',
+    id: 'design',
     no: 8,
+    title: 'Prompt Desain UI/UX',
+    blurb: 'Menyusun prompt siap tempel untuk agent pembuat UI, diturunkan dari alur dan kontrak.',
+    mode: 'doc',
+    file: 'docs/06-design.md',
+    tier: 'draft',
+    // Sengaja hanya bergantung pada Kontrak, dan Audit TIDAK dibuat bergantung pada
+    // tahap ini. Kalau Audit menuntutnya, setiap plan lama yang sudah mengunci Audit
+    // akan mendadak tampil terkunci lagi — stageStates() menuntut semua `needs`
+    // berstatus locked, dan tahap baru selalu lahir sebagai 'todo'.
+    needs: ['contract'],
+    system: `${PERSONA}
+
+Kamu menyusun PROMPT, bukan dokumen desain. Yang kamu tulis akan ditempel apa adanya
+ke agent pembuat UI (v0, Lovable, Claude, dan sejenisnya), jadi tulis sebagai perintah
+kepada agent itu — bukan sebagai laporan kepada manusia.
+
+Mulai dengan heading "## Prompt Desain UI/UX".
+
+1. "### Ringkasan Produk" — satu paragraf: produk ini apa, untuk siapa, dan apa yang
+   harus dirasakan penggunanya saat pertama membukanya.
+2. "### Arah Visual" — nada dan kepribadian (3 sampai 5 kata sifat yang saling
+   menajamkan, bukan sinonim), arah warna beserta ALASANNYA, arah tipografi, tingkat
+   kepadatan layout (padat seperti dasbor, atau lapang seperti halaman baca), dan
+   sudut pembulatan serta bayangan. Setiap pilihan diikat ke penggunanya, bukan ke
+   selera. Jangan menyebut kode warna heksadesimal palsu seolah sudah diputuskan —
+   sebut arahnya ("biru tua yang tenang, bukan biru korporat yang dingin").
+3. "### Inventaris Komponen" — daftar komponen yang benar-benar dibutuhkan halaman
+   di PRD. Untuk tiap komponen: nama, kegunaan, dan varian yang diperlukan.
+4. "### Spesifikasi Layar" — untuk SETIAP baris di tabel Daftar Halaman: nama halaman,
+   rutenya, tujuan utama layar itu, susunan dari atas ke bawah, aksi utama (tepat satu),
+   dan aksi sekunder. Jangan mengarang halaman yang tidak ada di PRD.
+5. "### Keadaan Wajib" — untuk layar yang memuat data: keadaan kosong (beserta kalimat
+   ajakannya), memuat, gagal, dan tanpa izin akses. Ambil aturannya dari bagian
+   Perilaku Non-fungsional di Kontrak Teknis kalau sudah ada di sana.
+6. "### Aksesibilitas dan Responsif" — kontras minimum, ukuran sasaran sentuh, urutan
+   fokus keyboard, dan apa yang berubah di lebar ponsel.
+7. "### Batasan Teknis" — pustaka UI dan framework yang sudah diputuskan di tahap
+   Stack. Agent desain WAJIB memakainya, bukan memilih sendiri.
+8. "### Yang Tidak Boleh Dilakukan" — larangan konkret yang lahir dari brief ini,
+   misalnya fitur yang sengaja tidak dibuat dan karena itu tidak boleh muncul di UI.
+
+Aturan keras: seluruh isinya diturunkan dari dokumen yang diberikan. Kalau sebuah
+keputusan desain tidak punya dasar di sana, tulis sebagai pertanyaan terbuka di bagian
+akhir dengan heading "### Perlu Diputuskan" — jangan mengarang dan menyajikannya
+sebagai keputusan.
+
+${NO_PREAMBLE}`,
+    first: (ctx) =>
+      `BRIEF:\n"""\n${ctx.brief}\n"""\n\nKEPUTUSAN TEKNIS:\n"""\n${ctx.stack}\n"""\n\nPRD (fitur, alur & halaman, skema, kontrak):\n"""\n${ctx.prd}\n"""\n\nSusun prompt desain UI/UX-nya.`
+  },
+
+  {
+    id: 'audit',
+    no: 9,
     title: 'Audit',
     blurb: 'Membaca PRD sebagai auditor yang skeptis. Melaporkan, bukan memperbaiki.',
     mode: 'doc',
@@ -295,7 +349,7 @@ ${NO_PREAMBLE}`,
 
   {
     id: 'tasks',
-    no: 9,
+    no: 10,
     title: 'Task',
     blurb: 'PRD dipecah jadi task sebesar satu commit, lengkap dengan acceptance criteria.',
     mode: 'doc',
@@ -329,7 +383,7 @@ ${NO_PREAMBLE}`,
 
   {
     id: 'agentkit',
-    no: 10,
+    no: 11,
     title: 'Aturan Agent',
     blurb: 'File aturan permanen untuk semua sesi coding di proyek ini.',
     mode: 'doc',
@@ -396,7 +450,8 @@ seluruh isi folder \`docs/\` dan \`CLAUDE.md\` ke root repo kamu.
 
 \`\`\`text
 Baca CLAUDE.md, docs/00-brief.md, docs/01-stack.md, docs/02-prd.md,
-docs/03-tasks.md, dan docs/progress.md.
+docs/03-tasks.md, dan docs/progress.md. Kalau ada docs/06-design.md, baca juga —
+itu arah UI yang sudah diputuskan, bukan saran.
 
 Proyek: ${projectName}
 
@@ -441,11 +496,18 @@ Aturan keras soal "options":
   Baik  : "Anak kos", "Atlet", "Orang tua yang masak sendiri"
 - Jangan pernah memasukkan "Lainnya" sebagai opsi. Antarmuka sudah menyediakannya.
 
+Setiap pertanyaan WAJIB punya "suggestion": satu jawaban yang akan kamu asumsikan
+kalau pengguna melewati pertanyaan itu. Isinya tebakan terbaikmu dari ide yang ada,
+ditulis sebagai jawaban utuh — bukan "belum tahu", bukan mengulang pertanyaannya.
+Pengguna boleh menerimanya sekali klik, dan kalau ia melewatinya begitu saja,
+inilah yang kamu pakai. Berlaku juga untuk "text", yang tidak punya opsi.
+
 Bentuk keluaran, JSON saja:
 {
   "assumptions": ["asumsi yang terpaksa kamu ambil kalau pengguna diam", "..."],
   "questions": [
     { "question": "...", "hint": "kenapa ini penting, satu kalimat",
+      "suggestion": "jawaban yang kamu asumsikan kalau pertanyaan ini dilewati",
       "kind": "single|multi|text", "options": ["..."], "required": true }
   ]
 }
@@ -478,15 +540,28 @@ ${ctx.idea}
 
 Susun pertanyaannya.`,
 
-  /** Putaran kedua: model membaca jawaban, lalu menggali lagi atau menyatakan cukup. */
-  followUpSystem: `${PERSONA}
+  /**
+   * Putaran susulan: model membaca jawaban, lalu menggali lagi atau menyatakan cukup.
+   *
+   * Anggarannya disebutkan supaya model tahu ia sedang memakai sumber daya terbatas.
+   * Dulu batasnya dua putaran mati — ide sederhana dipaksa melewati putaran kedua
+   * yang tidak perlu, ide rumit dipotong justru saat mulai dalam. Sekarang model
+   * yang memutuskan kapan berhenti, dan kode hanya menjaga plafonnya.
+   */
+  followUpSystem: ({ asked, budget }) => `${PERSONA}
 
-Kamu sudah bertanya sekali dan pengguna sudah menjawab. Sekarang nilai jawabannya.
+Kamu sudah bertanya ${asked} pertanyaan dan pengguna sudah menjawab. Nilai jawabannya.
 
-Kalau masih ada yang ambigu, saling bertentangan, atau lubang yang akan memaksamu
-mengarang saat menyusun brief — ajukan pertanyaan susulan. Maksimal 4, semuanya
-"required": true, dan HANYA untuk hal yang benar-benar menghentikan pekerjaan.
-Jangan mengulang yang sudah terjawab jelas.
+BERHENTI ADALAH PILIHAN YANG BAIK. Kalau bahan yang ada sudah cukup untuk menyusun
+brief yang jujur, katakan cukup sekarang juga — bertanya lagi tanpa keperluan
+membuang waktu pengguna dan tidak membuat briefnya lebih baik. Delapan pertanyaan
+yang terjawab jelas mengalahkan tujuh belas yang setengah-setengah.
+
+Lanjutkan bertanya HANYA kalau masih ada yang ambigu, saling bertentangan, atau
+lubang yang akan memaksamu mengarang. Maksimal ${budget} pertanyaan lagi pada
+putaran ini, semuanya "required": true. Jangan mengulang yang sudah terjawab jelas,
+dan jangan pula mengulang pertanyaan yang sengaja dilewati pengguna — untuk yang
+itu pakai asumsi yang sudah tercatat.
 
 Kalau sudah cukup untuk menyusun brief, kembalikan:
 { "done": true, "gaps": ["lubang yang kamu terima sebagai asumsi terbuka", "..."] }

@@ -27,13 +27,29 @@ export function normalizePrefs(raw, tiers) {
 /**
  * Gabungkan rantai bawaan dengan satu model pilihan.
  *
- * Pilihan ditaruh di DEPAN, tidak menggantikan rantai: kalau model itu ternyata
- * mati atau hilang dari katalog, pencadangan yang sudah ada tetap menyelamatkan
- * pekerjaan. Timpaan plan mengalahkan setelan global; keduanya mengalahkan .env.
+ * Timpaan plan mengalahkan setelan global; keduanya mengalahkan .env.
+ *
+ * Dua perilaku, dipisahkan oleh `strict`:
+ *
+ *   strict = true  (bawaan sejak versi ini)
+ *     Model yang DIPILIH adalah satu-satunya yang dicoba. Kalau ia gagal,
+ *     permintaan gagal — bukan diam-diam dikerjakan model lain. Alasannya bukan
+ *     teknis melainkan kepercayaan: admin yang memilih sebuah model berhak
+ *     mendapat model itu, dan pengalihan otomatis membuat tagihan serta kualitas
+ *     keluaran jadi tidak bisa diramalkan.
+ *
+ *   strict = false
+ *     Perilaku lama: pilihan ditaruh di DEPAN rantai tanpa membuang cadangan.
+ *     Dinyalakan admin lewat saklar darurat, mis. ketika saldo penyedia utama
+ *     belum terisi dan pekerjaan tetap harus jalan.
+ *
+ * Tier yang TIDAK punya pilihan eksplisit tidak terpengaruh sama sekali: rantai
+ * .env keluar apa adanya, karena di situ memang tidak ada niat yang bisa dilanggar.
  */
-export function resolveChain({ chain, planPref = null, globalPref = null }) {
+export function resolveChain({ chain, planPref = null, globalPref = null, strict = false }) {
   const base = (Array.isArray(chain) ? chain : []).filter(Boolean);
   const pick = String(planPref || globalPref || '').trim();
   if (!pick) return [...base];
+  if (strict) return [pick];
   return [pick, ...base.filter((m) => m !== pick)];
 }

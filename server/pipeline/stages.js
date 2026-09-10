@@ -16,7 +16,14 @@ import {
   contextBlock
 } from './documents.js';
 import { all, run, newId, nowIso, tx } from '../db.js';
-import { generateQuestions, questionsOf, interviewProgress, resetInterview, lastRound } from './interview.js';
+import {
+  generateQuestions,
+  questionsOf,
+  interviewProgress,
+  resetInterview,
+  lastRound,
+  MAX_TOTAL_QUESTIONS
+} from './interview.js';
 
 export { STAGES, STAGE_BY_ID };
 
@@ -128,9 +135,12 @@ function clearChannel(planId, channel) {
 
 /* ----------------------------------------------------- interogasi form */
 
-// Dua putaran sudah cukup. Putaran ketiga hampir selalu menghasilkan pertanyaan
-// yang mengulang, dan setiap putaran membakar satu panggilan model tier reasoning.
-const MAX_ROUNDS = 2;
+// Penjaga loop, bukan target. Dulu nilainya 2 dan itulah batas sebenarnya —
+// akibatnya ide sederhana dipaksa melewati putaran kedua yang tidak perlu, sementara
+// ide rumit dipotong tepat saat interogasinya mulai dalam. Sekarang yang menghentikan
+// ada dua: model menyatakan `done`, atau jatah MAX_TOTAL_QUESTIONS habis. Angka ini
+// hanya jaring terakhir supaya tidak ada plan yang berputar tanpa ujung.
+const MAX_ROUNDS = 6;
 
 async function runInterview({ plan, mode, emit, signal, userId, ctx, extra }) {
   const round = mode === 'continue' ? lastRound(plan.id) + 1 : 1;
@@ -138,8 +148,10 @@ async function runInterview({ plan, mode, emit, signal, userId, ctx, extra }) {
 
   emit('start', { stage: 'interrogate', mode, tier: 'reasoning', round });
 
-  // Batas putaran ditegakkan di sini, bukan diserahkan pada kepatuhan model.
-  if (round > MAX_ROUNDS) {
+  // Berhenti kalau jatah pertanyaan sudah habis atau putaran sudah kelewat banyak.
+  // Keduanya ditegakkan di sini, bukan diserahkan pada kepatuhan model.
+  const askedSoFar = questionsOf(plan.id).length;
+  if (round > MAX_ROUNDS || askedSoFar >= MAX_TOTAL_QUESTIONS) {
     addMessage(plan.id, 'interrogate', 'assistant', 'Cukup. Lanjut ke tahap Brief.');
     setStage(plan.id, 'interrogate', { status: 'draft' });
     emit('done', {

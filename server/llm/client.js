@@ -185,7 +185,10 @@ export async function* streamModel({
         model, retryable: true, cooldownMs: 60000, code: 'timeout'
       });
     }
-    throw new ModelError(`Tidak bisa menghubungi gateway di ${CFG.baseUrl} — ${err.message}`, {
+    // Alamat gateway sengaja TIDAK disebut: ia alamat internal (saat ini sebuah
+    // alamat Tailscale 100.x) dan pesan ini pernah sampai ke layar pengguna.
+    // Alamat lengkapnya tetap terbaca admin lewat /api/health.
+    throw new ModelError(`Tidak bisa menghubungi gateway model — ${err.message}`, {
       model, retryable: true, cooldownMs: 30000, code: 'network'
     });
   }

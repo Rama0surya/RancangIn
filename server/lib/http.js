@@ -2,6 +2,8 @@
 
 import { CFG } from '../config.js';
 import { pickClientIp, pickSecure } from './net.js';
+import { ModelError } from '../llm/client.js';
+import { publicMessage } from '../llm/messages.js';
 
 export class HttpError extends Error {
   constructor(status, message, detail) {
@@ -55,9 +57,15 @@ export function buffer(res, status, buf, headers = {}) {
 
 export function sendError(res, err) {
   const status = err instanceof HttpError ? err.status : 500;
-  const payload = { error: err?.message || 'Kesalahan internal' };
+
+  // Kegagalan model tidak boleh keluar apa adanya: pesannya menyebut saldo, kuota,
+  // dan nama penyedia. publicMessage() meneruskan kesalahan lain tanpa diubah,
+  // jadi pesan seperti "Tahap masih terkunci" tetap sampai utuh ke pengguna.
+  const payload = { error: (err instanceof ModelError ? publicMessage(err) : err?.message) || 'Kesalahan internal' };
   if (err?.detail !== undefined) payload.detail = err.detail;
-  if (status >= 500) console.error('[http]', err);
+
+  // Yang dicatat ke log tetap kesalahan aslinya — itu yang dibaca admin.
+  if (status >= 500 || err instanceof ModelError) console.error('[http]', err);
   if (res.headersSent) return res.end();
   json(res, status, payload);
 }

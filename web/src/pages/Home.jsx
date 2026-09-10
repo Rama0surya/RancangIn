@@ -118,7 +118,7 @@ export default function Home() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Plan kamu</h1>
           <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted">
-            Setiap plan berjalan lewat sepuluh tahap yang tidak bisa dilompati, lalu pecah jadi fitur, task,
+            Setiap plan berjalan lewat sebelas tahap yang tidak bisa dilompati, lalu pecah jadi fitur, task,
             dan roadmap yang siap dieksekusi coding agent.
           </p>
         </div>

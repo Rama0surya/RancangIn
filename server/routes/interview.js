@@ -7,8 +7,9 @@
 import { json, readJson, badRequest, notFound } from '../lib/http.js';
 import { requireUser } from '../auth.js';
 import { planFor } from '../store.js';
-import { questionsOf, saveAnswer, interviewProgress } from '../pipeline/interview.js';
+import { questionsOf, saveAnswer, interviewProgress, suggestAnswer } from '../pipeline/interview.js';
 import { chatHistory } from '../pipeline/stages.js';
+import { buildCtx } from '../pipeline/documents.js';
 
 export function register(router) {
   router.get('/api/plan/interview', (req, res, { url }) => {
@@ -47,5 +48,22 @@ export function register(router) {
     if (!question) throw notFound('Pertanyaan tidak ditemukan');
 
     json(res, 200, { question, progress: interviewProgress(plan.id) });
+  });
+
+  /**
+   * Susulkan saran untuk pertanyaan yang belum punya.
+   *
+   * Hanya terpakai pada plan lama: sejak saran ikut lahir bersama pertanyaannya,
+   * baris baru selalu sudah terisi dan endpoint ini tidak pernah dipanggil.
+   */
+  router.post('/api/plan/interview/:id/suggest', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const body = await readJson(req);
+    const plan = planFor(user, body.planId);
+
+    const question = await suggestAnswer({ plan, id: params.id, ctx: buildCtx(plan), userId: user.id });
+    if (!question) throw notFound('Pertanyaan tidak ditemukan');
+
+    json(res, 200, { question });
   });
 }

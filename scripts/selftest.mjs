@@ -276,6 +276,33 @@ await check('putaran susulan: maksimal 4 dan semuanya wajib', () => {
   return out.length === 4 && out.every((x) => x.required) ? true : `dapat ${out.length} pertanyaan`;
 });
 
+/* --------------------------------------------- anggaran pertanyaan total */
+
+// Batas per putaran dan plafon keseluruhan berlaku dua-duanya; yang lebih ketat
+// yang menang. Tanpa ini, interogasi yang dalam bisa terus menambah 4 pertanyaan
+// tiap putaran tanpa ujung.
+
+await check('sisa jatah memotong lebih ketat daripada batas putaran', () => {
+  const out = normalizeQuestions(Array.from({ length: 8 }, () => q({})), 2, 2);
+  return out.length === 2 ? true : `dapat ${out.length} pertanyaan`;
+});
+
+await check('jatah habis berarti tidak ada pertanyaan baru', () =>
+  eq(normalizeQuestions(Array.from({ length: 8 }, () => q({})), 2, 0).length, 0));
+
+await check('jatah sempit di putaran 1 memangkas wajib lebih dulu', () => {
+  const out = normalizeQuestions(Array.from({ length: 9 }, () => q({})), 1, 3);
+  return out.length === 3 && out.every((x) => x.required) ? true : `dapat ${out.length}`;
+});
+
+// Saran adalah jawaban yang dipakai kalau pertanyaannya dilewati. Tanpa pemetaan
+// ini, melewati pertanyaan kembali meninggalkan lubang di transkrip.
+await check('saran model ikut terbaca', () =>
+  eq(normalizeQuestions([q({ suggestion: 'Anak kos di kota besar' })])[0].suggestion, 'Anak kos di kota besar'));
+
+await check('pertanyaan tanpa saran tetap sah', () =>
+  eq(normalizeQuestions([q({})])[0].suggestion, ''));
+
 /* ------------------------------------- pembacaan bagian di sisi KLIEN */
 
 // Server menulis bagian PRD (documents.js) dan klien membacanya (web/src/lib/doc.js).
@@ -328,6 +355,26 @@ const TIERS = ['reasoning', 'draft', 'fast'];
 const ENV = ['kr/sonnet', 'kr/haiku', 'gemini/flash'];
 
 await check('tanpa pilihan, rantai .env keluar apa adanya', () => eq(resolveChain({ chain: ENV }), ENV));
+
+/* ------------------------------------------------------------- mode strict */
+
+// Aturan yang paling menentukan di berkas ini. Model yang dipilih admin harus jadi
+// SATU-SATUNYA yang dicoba: pengalihan diam-diam membuat tagihan dan kualitas
+// keluaran tidak bisa diramalkan, dan itulah yang dulu terjadi.
+
+await check('strict: pilihan global membuang seluruh cadangan', () =>
+  eq(resolveChain({ chain: ENV, globalPref: 'ds/deepseek-v4-flash', strict: true }), ['ds/deepseek-v4-flash']));
+
+await check('strict: timpaan plan juga tunggal', () =>
+  eq(resolveChain({ chain: ENV, planPref: 'a/plan', globalPref: 'b/global', strict: true }), ['a/plan']));
+
+// Tier yang dibiarkan "Ikut .env" tidak punya niat yang bisa dilanggar, jadi
+// rantainya tetap utuh — jaring pengaman terakhir kalau admin belum memilih.
+await check('strict tidak menyentuh tier tanpa pilihan', () =>
+  eq(resolveChain({ chain: ENV, strict: true }), ENV));
+
+await check('strict mati mengembalikan perilaku lama', () =>
+  eq(resolveChain({ chain: ENV, globalPref: 'ds/deepseek-v4-flash', strict: false }), ['ds/deepseek-v4-flash', ...ENV]));
 
 await check('pilihan baru naik ke depan tanpa membuang cadangan', () =>
   eq(resolveChain({ chain: ENV, globalPref: 'ds/deepseek' }), ['ds/deepseek', ...ENV]));

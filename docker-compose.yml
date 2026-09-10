@@ -1,3 +1,13 @@
+name: Rancangku
+
+networks:
+  internal:
+    driver: bridge
+    name: Rancangku_internal
+
+  web-network:
+    external: true
+
 services:
   app:
     build: .
@@ -5,17 +15,11 @@ services:
     container_name: rancang
     restart: unless-stopped
 
-    # init: true memasang reaper sebagai PID 1. Tanpa ini SIGTERM dari
-    # `docker compose down` tidak sampai ke proses Node, dan WAL SQLite tidak
-    # sempat di-checkpoint sebelum container mati.
     init: true
 
-    # Kunci model dan API diambil dari .env.
     env_file:
       - .env
 
-    # Nilai di sini menang atas .env — supaya .env yang disetel untuk jalan
-    # lokal (HOST=127.0.0.1) tidak membuat port container tidak terjangkau.
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -23,15 +27,11 @@ services:
       DATA_DIR: /app/data
       TZ: Asia/Jakarta
 
-    ports:
-      # Hanya loopback host. nginx di depannya yang menghadap internet.
-      # Ubah ke "8710:8710" cuma kalau memang tidak ada reverse proxy.
-      - "127.0.0.1:8710:8710"
+    networks:
+      - internal
+      - web-network
 
     volumes:
-      # Volume bernama, BUKAN bind mount: WAL SQLite tidak andal di atas bind
-      # mount ke filesystem jaringan, dan kepemilikan direktori ikut terbawa
-      # dari image sehingga proses non-root tetap bisa menulis.
       - rancang-data:/app/data
 
     healthcheck:
@@ -48,7 +48,6 @@ services:
     mem_limit: 1g
     cpus: 2.0
 
-    # Log ke stdout dan dirotasi, supaya disk server tidak habis pelan-pelan.
     logging:
       driver: json-file
       options:
@@ -60,20 +59,6 @@ services:
 
     tmpfs:
       - /tmp:size=64m
-
-    # ------------------------------------------------------------------
-    # Kalau gateway model berada di jaringan Tailscale (alamat 100.x.y.z),
-    # container di bridge network hanya bisa menjangkaunya kalau host Ubuntu
-    # sudah tergabung di tailnet yang sama. Periksa dulu dengan:
-    #
-    #   docker compose exec app node scripts/preflight.mjs
-    #
-    # Kalau gagal, pilih salah satu:
-    #   1. Pakai jaringan host (paling sederhana):
-    #        network_mode: host
-    #      lalu hapus blok "ports" di atas.
-    #   2. Jalankan sidecar Tailscale dan arahkan container ini ke jaringannya.
-    # ------------------------------------------------------------------
 
 volumes:
   rancang-data:

@@ -11,6 +11,7 @@ export const ALLOWED_FILES = [
   'docs/03-tasks.md',
   'docs/04-audit.md',
   'docs/05-kickoff.md',
+  'docs/06-design.md',
   'docs/progress.md',
   'CLAUDE.md'
 ];
@@ -142,6 +143,9 @@ export function buildCtx(plan) {
     stack: readDoc(plan.id, 'docs/01-stack.md'),
     prd: stripMarkers(readDoc(plan.id, 'docs/02-prd.md')),
     audit: readDoc(plan.id, 'docs/04-audit.md'),
+    // Dibaca tahap Audit dan Aturan Agent: prompt desain ikut jadi bagian dari
+    // paket yang diserahkan ke coding agent, jadi ia harus ikut diperiksa.
+    design: readDoc(plan.id, 'docs/06-design.md'),
     tasks: readDoc(plan.id, 'docs/03-tasks.md')
   };
 }

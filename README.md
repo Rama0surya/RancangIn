@@ -2,7 +2,7 @@
 
 **Rancang** adalah aplikasi untuk mengubah ide aplikasi yang masih berupa satu paragraf menjadi **rencana pengembangan yang siap diberikan ke coding agent**.
 
-Rancang memecah proses perencanaan menjadi **10 tahap yang saling bergantung**:
+Rancang memecah proses perencanaan menjadi **11 tahap yang saling bergantung**:
 
 1. **Interogasi** — AI menggali kebutuhan dan tujuan aplikasi.
 2. **Brief** — merangkum ide dan kebutuhan utama.
@@ -11,9 +11,10 @@ Rancang memecah proses perencanaan menjadi **10 tahap yang saling bergantung**:
 5. **Alur & Halaman** — menentukan user flow dan struktur halaman.
 6. **Skema Data** — merancang struktur database.
 7. **Kontrak Teknis** — menentukan aturan dan kebutuhan teknis.
-8. **Audit** — memeriksa konsistensi dan kelengkapan rencana.
-9. **Task** — mengubah rencana menjadi task implementasi yang terstruktur.
-10. **Aturan Agent** — menghasilkan `CLAUDE.md` dan dokumen kickoff untuk coding agent.
+8. **Prompt Desain UI/UX** — menyusun prompt siap tempel untuk agent pembuat UI.
+9. **Audit** — memeriksa konsistensi dan kelengkapan rencana.
+10. **Task** — mengubah rencana menjadi task implementasi yang terstruktur.
+11. **Aturan Agent** — menghasilkan `CLAUDE.md` dan dokumen kickoff untuk coding agent.
 
 Setiap tahap harus **dikunci sebelum tahap berikutnya berjalan**. Dengan begitu, keputusan penting dibuat secara bertahap dan hasil tahap sebelumnya menjadi fondasi yang jelas untuk tahap berikutnya.
 
@@ -57,7 +58,7 @@ Setelah seluruh dokumen selesai, Rancang mengubahnya menjadi pekerjaan yang bisa
 
 ### AI yang Bisa Dipilih Sendiri
 
-Rancang tidak mengunci pengguna pada satu penyedia AI. Pengguna dapat menentukan **endpoint dan model sendiri**, termasuk beberapa model sebagai fallback.
+Rancang tidak mengunci pengguna pada satu penyedia AI. Admin dapat menentukan **endpoint dan model sendiri**.
 
 Model dapat dibagi berdasarkan kebutuhan:
 
@@ -67,13 +68,17 @@ Model dapat dibagi berdasarkan kebutuhan:
 
 ### Memilih Model Sebelum Eksekusi
 
-Rantai model di `.env` adalah nilai awal sekaligus jaring pengaman, bukan satu-satunya cara mengaturnya:
+Model diatur dari antarmuka, tanpa menyalakan ulang container:
 
-* **Setelan global** (halaman Setelan, khusus admin) mengganti model tiap tier untuk semua plan, tanpa menyalakan ulang container.
+* **Setelan global** (halaman Setelan, khusus admin) menentukan model tiap tier untuk semua plan. Bawaannya `ds/deepseek-v4-flash`.
 * **Timpaan per plan** dipasang langsung dari baris tahap di halaman plan, dan berlaku untuk semua tahap yang memakai tier yang sama.
-* **Model yang sedang mati tetap bisa dipilih.** Penyedia yang kehabisan token akan terisi lagi, jadi pilihannya disimpan dan kembali terpakai begitu penyedianya hidup.
+* **Model yang sedang mati tetap bisa dipilih.** Penyedia yang kehabisan saldo akan terisi lagi, jadi pilihannya disimpan dan kembali terpakai begitu penyedianya hidup.
 
-Model pilihan ditaruh di **depan** rantai, bukan menggantikannya. Kalau ternyata tidak bisa dipakai, permintaan tetap jalan lewat cadangan berikutnya — dan pengalihan itu **diberitahukan**, lengkap dengan alasannya, bukan terjadi diam-diam.
+**Model yang dipilih adalah satu-satunya yang dipakai.** Kalau ia gagal, permintaannya gagal — bukan diam-diam dikerjakan model lain. Pengalihan otomatis membuat tagihan dan kualitas keluaran tidak bisa diramalkan, dan hasil yang keluar bukan hasil dari model yang kamu pilih.
+
+Untuk keadaan darurat — misalnya saldo penyedia utama belum terisi — admin bisa menyalakan **Izinkan cadangan sementara** di halaman Setelan. Selama saklar itu menyala, permintaan yang gagal jatuh ke rantai `.env` dan pengalihannya diberitahukan.
+
+Kegagalan model dilaporkan ke pengguna sebagai pesan biasa: *"Server sedang sibuk, coba lagi sebentar lagi."* Keadaan saldo, kuota, dan nama penyedia hanya terlihat oleh admin — di halaman Admin dan di log server.
 
 Dengan demikian, Rancang dapat dijalankan menggunakan gateway AI, API provider, maupun model yang tersedia di server pribadi.
 

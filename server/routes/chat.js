@@ -11,6 +11,7 @@ import { all, run, newId, nowIso } from '../db.js';
 import { planFor, contextItems, addContextItem, updateContextItem, deleteContextItem, touchPlan } from '../store.js';
 import { readDoc, writeDoc, upsertSection, readSection, stripMarkers, contextBlock } from '../pipeline/documents.js';
 import { streamTier } from '../llm/router.js';
+import { publicMessage } from '../llm/messages.js';
 import { publish } from '../lib/bus.js';
 
 const PATCHABLE = ['features', 'flows', 'schema', 'contract'];
@@ -190,7 +191,7 @@ Bagian PRD yang tersedia untuk ditambal: ${PATCHABLE.join(', ')}.`;
 
       sse.emit('done', { content: reply, applied });
     } catch (err) {
-      if (!sse.closed) sse.emit('error', { message: err.message || 'Chat gagal' });
+      if (!sse.closed) sse.emit('error', { message: publicMessage(err) || 'Chat gagal' });
     } finally {
       sse.close();
     }

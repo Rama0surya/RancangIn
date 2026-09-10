@@ -9,6 +9,7 @@
 import { CFG } from '../config.js';
 import { streamModel, ModelError } from './client.js';
 import { normalizePrefs as normalizePrefsFor, resolveChain } from './chain.js';
+import { publicSkipReason } from './messages.js';
 import { all, get, run, newId, nowIso } from '../db.js';
 
 /* ------------------------------------------------------------- katalog */
@@ -88,6 +89,38 @@ export function setGlobalPrefs(raw) {
   return clean;
 }
 
+/* ------------------------------------------------- saklar darurat cadangan */
+
+// Bawaannya MATI: model yang dipilih admin adalah satu-satunya yang dipakai.
+// Dinyalakan sementara kalau saldo penyedia utama belum terisi dan pekerjaan
+// tetap harus jalan lewat rantai .env.
+let allowFallbackCache = null;
+
+export function allowFallback() {
+  if (allowFallbackCache !== null) return allowFallbackCache;
+  let on = false;
+  try {
+    const row = get('SELECT value FROM app_settings WHERE key = ?', 'allow_fallback');
+    on = String(row?.value ?? '0') === '1';
+  } catch {
+    // Tabel belum ada saat pemeriksaan dini: strict adalah bawaan yang aman.
+  }
+  allowFallbackCache = on;
+  return on;
+}
+
+export function setAllowFallback(on) {
+  const value = on ? '1' : '0';
+  run(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES ('allow_fallback', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    value,
+    nowIso()
+  );
+  allowFallbackCache = Boolean(on);
+  return allowFallbackCache;
+}
+
 export function planPrefs(planId) {
   if (!planId) return normalizePrefs(null);
   try {
@@ -112,7 +145,8 @@ export function effectiveChain(tier, planId = null) {
   return resolveChain({
     chain: CFG.chains[key],
     planPref: planPrefs(planId)[key],
-    globalPref: globalPrefs()[key]
+    globalPref: globalPrefs()[key],
+    strict: !allowFallback()
   });
 }
 
@@ -167,7 +201,7 @@ function markOk(model) {
  * Yang dilaporkan adalah rantai EFEKTIF — sudah termasuk setelan global — supaya
  * kesehatan yang ditampilkan sama dengan yang benar-benar akan dijalankan.
  */
-export function tierReport() {
+export function tierReport({ raw = false } = {}) {
   const now = Date.now();
   const out = {};
   for (const tier of TIERS) {
@@ -182,7 +216,9 @@ export function tierReport() {
         coolingSeconds: s.coolingUntil > now ? Math.ceil((s.coolingUntil - now) / 1000) : 0,
         fails: s.fails,
         oks: s.oks,
-        lastError: s.lastError
+        // Pesan asli menyebut saldo, kuota, dan nama penyedia. Hanya admin yang
+        // butuh — dan hanya admin yang boleh melihatnya.
+        lastError: raw ? s.lastError : ''
       };
     });
   }
@@ -201,7 +237,7 @@ export function catalogInfo() {
  * mengira modelnya lenyap. Model yang sudah dipilih tapi tak ada di katalog juga
  * tetap ditampilkan, supaya setelan yang tersimpan tidak hilang diam-diam.
  */
-export function catalogList() {
+export function catalogList({ raw = false } = {}) {
   const now = Date.now();
   const seen = new Set(catalog || []);
   const extra = new Set();
@@ -245,22 +281,26 @@ export function catalogList() {
         oks: Number(log?.oks || 0),
         fails: Number(log?.fails || 0),
         lastUsedAt: log?.last_at || null,
-        lastError: s?.lastError || ''
+        lastError: raw ? s?.lastError || '' : ''
       };
     });
 }
 
-/** Kenapa sebuah model dilewati. Dipakai untuk memberi tahu pemakai, bukan untuk log. */
+/**
+ * Kenapa sebuah model dilewati. Ini ditampilkan ke SEMUA pengguna lewat event
+ * `fallback`, jadi isinya sengaja generik: versi lamanya menempelkan lastError
+ * mentah, yang berarti "Saldo penyedia habis (402)" muncul di layar orang yang
+ * tidak punya urusan dengan tagihan. Alasan aslinya tetap ada di log server dan
+ * di halaman Admin.
+ */
 function skipReason(model) {
-  if (catalog && !catalog.has(model)) return 'tidak ada di katalog gateway';
+  if (catalog && !catalog.has(model)) return 'tidak tersedia di gateway';
   const s = health.get(model);
   if (s && s.coolingUntil > Date.now()) {
     const secs = Math.ceil((s.coolingUntil - Date.now()) / 1000);
-    const why = s.lastError ? `${s.lastError.slice(0, 120)} — ` : '';
-    return `${why}dicoba lagi ~${secs}s lagi`;
+    return `${publicSkipReason()}, dicoba lagi ~${secs}s lagi`;
   }
-  if (s?.lastError) return s.lastError.slice(0, 120);
-  return 'tidak bisa dipakai sekarang';
+  return publicSkipReason();
 }
 
 /**

@@ -162,6 +162,14 @@ export function Tabs({ tabs, active, onChange, className = '' }) {
           <span className="flex items-center gap-1.5">
             {t.icon && <t.icon size={14} />}
             {t.label}
+            {/* Titik berdenyut untuk pekerjaan yang jalan di balik layar — tanpa ini,
+                tab yang ditinggalkan terlihat sama saja dengan tab yang menganggur. */}
+            {t.busy && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent"
+                aria-label="sedang berjalan"
+              />
+            )}
             {t.count !== undefined && t.count !== null && (
               <span className="rounded bg-raised px-1.5 py-0.5 text-[0.65rem] font-semibold text-muted">{t.count}</span>
             )}

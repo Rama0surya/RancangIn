@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ArrowRight, Check, ChevronDown, Lock, LockOpen, Play, RefreshCw, Send, Square, Wand2 } from 'lucide-react';
-import { get, post, patch, streamPost } from '../lib/api.js';
+import { get, post, patch, subscribe } from '../lib/api.js';
 import { extractSection, STATUS_LABEL } from '../lib/doc.js';
 import Markdown from './Markdown.jsx';
 import InterviewForm from './InterviewForm.jsx';
@@ -12,7 +12,7 @@ import { StatusDot, Spinner, ErrorNote, cx } from './ui.jsx';
 /** Model menandai interogasi selesai dengan kalimat "Cukup. Lanjut ke tahap Brief." */
 const looksFinished = (text) => /\bcukup\b[\s\S]{0,60}\blanjut\b/i.test(String(text || ''));
 
-/** Tangga sepuluh tahap. Tahap terkunci tidak bisa diklik. */
+/** Tangga tahap. Tahap terkunci tidak bisa diklik. */
 function Ladder({ stageMeta, stages, active, onPick }) {
   return (
     <nav className="ladder flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
@@ -68,7 +68,11 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
   const [error, setError] = useState('');
   const [pendingAuto, setPendingAuto] = useState(null); // tahap yang antre dijalankan otomatis
 
-  const cancelRef = useRef(null);
+  // Melepas langganan aliran, BUKAN menghentikan pekerjaannya. Perbedaan itu
+  // yang membuat generate selamat saat pengguna berpindah tab.
+  const detachRef = useRef(null);
+  // Job yang aliranya sudah kita tonton, supaya tidak disambung dua kali.
+  const attachedRef = useRef('');
   const streamEndRef = useRef(null);
   const headerRef = useRef(null);
   const autoStartedRef = useRef(new Set());
@@ -129,7 +133,13 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
   // Interogasi punya dua gaya, dipilih pengguna saat plan dibuat.
   const isForm = stage.mode === 'chat' && plan.interviewMode === 'form';
 
-  const turns = (interrogation || []).slice(1);
+  // slice(1) membuang prompt pembuka — benar untuk mode esai, di mana pesan ke-0
+  // memang prompt yang dikirim ke model. Untuk mode form ia keliru: pesan pertama
+  // di sana bisa jadi satu-satunya pesan "Cukup. Lanjut ke tahap Brief.", dan
+  // membuangnya membuat interrogationDone tidak pernah true — tombol utamanya terus
+  // menawarkan "Lanjutkan" alih-alih "Kunci & lanjut". Dengan putaran yang kini bisa
+  // sampai enam kali, itu jauh lebih sering terlihat.
+  const turns = isForm ? interrogation || [] : (interrogation || []).slice(1);
   const lastAnswer = [...turns].reverse().find((m) => m.role === 'assistant');
   const interrogationDone = stage.mode === 'chat' && looksFinished(lastAnswer?.content);
 
@@ -137,77 +147,133 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
     streamEndRef.current?.scrollIntoView({ block: 'nearest' });
   }, [stream?.text]);
 
-  useEffect(() => () => cancelRef.current?.(), []);
+  // Dulu di sini ada cancelRef.current?.() — dan itulah sumber "generate mati saat
+  // pindah tab": PlanDetail hanya merender StagesView ketika tab Tahap aktif, jadi
+  // berpindah tab meng-unmount komponen ini, membatalkan fetch, dan membunuh
+  // panggilan model di server. Sekarang yang ditutup hanya jendelanya.
+  useEffect(() => () => detachRef.current?.(), []);
 
   /* ------------------------------------------------------------- eksekusi */
 
+  /**
+   * Buka jendela ke tahap yang sedang berjalan di server.
+   *
+   * Memakai EventSource lewat subscribe(), bukan fetch: EventSource menyambung
+   * ulang sendiri kalau koneksinya putus — persis yang hilang dari jalur lama dan
+   * yang membuat laptop tertidur atau tab yang di-discard berarti kehilangan hasil.
+   */
+  const attach = useCallback(
+    (stageId) => {
+      detachRef.current?.();
+      setError('');
+
+      detachRef.current = subscribe(`/api/plans/${plan.id}/run-stream?stage=${encodeURIComponent(stageId)}`, {
+        // Potret keadaan saat ini: teks yang sudah terkumpul selama kita tidak
+        // melihat. Inilah yang membuat kembali ke tab Tahap terasa menyambung,
+        // bukan mulai dari nol.
+        snapshot: (d) => {
+          if (!d) {
+            setStream(null);
+            // Tidak ada apa-apa untuk ditonton. Kalau tidak dilepas di sini,
+            // EventSource akan terus menyambung ulang ke aliran yang selalu
+            // langsung ditutup server.
+            return detachRef.current?.();
+          }
+          setStream({
+            text: d.text || '',
+            thinking: d.thinking || '',
+            model: d.model || '',
+            running: d.status === 'running'
+          });
+          if (d.status === 'error' && d.error) setError(d.error);
+          if (d.status !== 'running') detachRef.current?.();
+        },
+        model: (d) => setStream((s) => ({ ...(s || { text: '', thinking: '' }), model: d.model, running: true })),
+        fallback: (d) =>
+          toast.warning(`${d.from} tidak dipakai — ${d.reason}`, {
+            description: `Beralih ke ${d.to}.`,
+            duration: 8000
+          }),
+        delta: (d) => setStream((s) => ({ ...(s || { thinking: '', model: '', running: true }), text: (s?.text || '') + d.t })),
+        reasoning: (d) => setStream((s) => ({ ...(s || { text: '', model: '', running: true }), thinking: (s?.thinking || '') + d.t })),
+        restart: (d) => {
+          setStream({ text: '', thinking: '', model: d.model, running: true });
+          toast.info(`Model dialihkan ke ${d.model}`);
+        },
+        done: async (d) => {
+          setStream((s) => (s ? { ...s, running: false } : null));
+          setRefine('');
+          setRefineOpen(false);
+          setReply('');
+
+          if (d.stages) onStages(d.stages);
+
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['doc', plan.id] }),
+            qc.invalidateQueries({ queryKey: ['interview', plan.id] }),
+            onChanged()
+          ]);
+          setStream(null);
+
+          if (d.truncated) toast.warning('Jawaban model terpotong batas panjang. Pertimbangkan menaikkan MAX_TOKENS.');
+        },
+        error: (d) => {
+          setStream((s) => (s ? { ...s, running: false } : null));
+          setError(d.message);
+        },
+        // Terbit sekali saat job benar-benar berakhir, apa pun hasilnya. Dipakai
+        // untuk membereskan keadaan "berjalan" kalau aliran tutup tanpa `done`.
+        //
+        // Melepas langganan di sini penting: EventSource menyambung ulang sendiri,
+        // jadi aliran yang sudah selesai akan dibuka-tutup terus tiap beberapa
+        // detik sampai jobnya dibuang server kalau tidak dihentikan dari sini.
+        finished: (d) => {
+          setStream((s) => (s ? { ...s, running: false } : null));
+          if (d?.status === 'stopped') setStream(null);
+          onChanged();
+          detachRef.current?.();
+        }
+      });
+    },
+    [plan.id, onStages, onChanged, qc]
+  );
+
   const run = useCallback(
-    (mode, message) => {
+    async (mode, message) => {
       setError('');
       setStream({ text: '', thinking: '', model: '', running: true });
 
-      cancelRef.current = streamPost(
-        `/api/plans/${plan.id}/run`,
-        { stage: stage.id, mode, message },
-        {
-          model: (d) => setStream((s) => ({ ...s, model: d.model })),
-          // Model yang kamu pilih tidak bisa dipakai. Dulu ini terjadi diam-diam;
-          // sekarang dikatakan, lengkap dengan alasannya.
-          //
-          // Sengaja "beralih ke", bukan "dikerjakan oleh": d.to adalah model yang
-          // dicoba BERIKUTNYA, dan rantai masih bisa berpindah sekali lagi kalau
-          // model itu pun gagal. Yang benar-benar menulis disebut di kotak aliran.
-          fallback: (d) =>
-            toast.warning(`${d.from} tidak dipakai — ${d.reason}`, {
-              description: `Beralih ke ${d.to}.`,
-              duration: 8000
-            }),
-          delta: (d) => setStream((s) => ({ ...s, text: s.text + d.t })),
-          // Model tier reasoning menuliskan pertimbangannya sebelum menulis
-          // dokumen. Tanpa ini layar tampak diam sampai kalimat pertama muncul,
-          // padahal modelnya sedang bekerja — dan tahap seperti Audit bisa
-          // berpikir cukup lama sebelum mengeluarkan satu huruf pun.
-          reasoning: (d) => setStream((s) => ({ ...s, thinking: (s?.thinking || '') + d.t })),
-          // Model cadangan mengambil alih: teks parsial dari model sebelumnya dibuang.
-          restart: (d) => {
-            setStream({ text: '', thinking: '', model: d.model, running: true });
-            toast.info(`Model dialihkan ke ${d.model}`);
-          },
-          done: async (d) => {
-            setStream((s) => (s ? { ...s, running: false } : null));
-            setRefine('');
-            setRefineOpen(false);
-            setReply('');
-
-            // Status tahap diambil langsung dari jawaban, jadi tampilan tidak perlu
-            // menunggu refetch dan tidak pernah sempat menampilkan data basi.
-            if (d.stages) onStages(d.stages);
-
-            // Tunggu data tersimpan sampai di cache SEBELUM aliran dibuang. Kalau
-            // dibuang lebih dulu ada kedipan kosong; kalau tidak dibuang sama
-            // sekali, teks yang sama tampil dua kali — sekali sebagai hasil
-            // tersimpan, sekali sebagai sisa aliran.
-            await Promise.all([
-              qc.invalidateQueries({ queryKey: ['doc', plan.id] }),
-              qc.invalidateQueries({ queryKey: ['interview', plan.id] }),
-              onChanged()
-            ]);
-            setStream(null);
-
-            if (d.truncated) toast.warning('Jawaban model terpotong batas panjang. Pertimbangkan menaikkan MAX_TOKENS.');
-          },
-          error: (d) => {
-            setStream((s) => (s ? { ...s, running: false } : null));
-            setError(d.message);
-          },
-          close: () => setStream((s) => (s ? { ...s, running: false } : null))
-        }
-      );
+      try {
+        const { job } = await post(`/api/plans/${plan.id}/run`, { stage: stage.id, mode, message });
+        // Ditandai sudah disambung supaya refetch plan berikutnya — yang akan
+        // melaporkan job ini sebagai "sedang berjalan" — tidak menyambung kedua kali.
+        if (job?.jobId) attachedRef.current = job.jobId;
+        attach(stage.id);
+      } catch (err) {
+        setStream(null);
+        setError(err.message);
+      }
     },
-    [plan.id, stage.id, onStages, onChanged, qc]
+    [plan.id, stage.id, attach]
   );
 
   runRef.current = run;
+
+  // Menyambung kembali ke tahap yang masih berjalan.
+  //
+  // Dijalankan saat komponen dipasang dan setiap kali server melaporkan tahap lain
+  // yang sedang jalan. Inilah sisi klien dari perbaikan "pindah tab": kembali ke
+  // tab Tahap memasang ulang komponen ini, dan yang pertama ia lakukan adalah
+  // bertanya "ada yang masih jalan?" lalu ikut menontonnya.
+  useEffect(() => {
+    const runningStage = plan.running?.stage;
+    if (!runningStage) return;
+    if (attachedRef.current === plan.running.jobId) return;
+
+    attachedRef.current = plan.running.jobId;
+    setActiveId(runningStage);
+    attach(runningStage);
+  }, [plan.running?.stage, plan.running?.jobId, attach]);
 
   // Plan yang baru dibuat langsung memulai interogasinya sendiri. Pengguna sudah
   // menekan "Buat plan" — menyuruhnya menekan "Mulai interogasi" sekali lagi hanya
@@ -241,7 +307,9 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
   }, [pendingAuto, stage.id, state.open, state.status, stream?.running]);
 
   function goToStage(id, { auto = false } = {}) {
-    cancelRef.current?.();
+    // Melepas langganan saja. Tahap yang ditinggalkan tetap menyelesaikan
+    // pekerjaannya di server dan bisa disambung lagi nanti.
+    detachRef.current?.();
     setStream(null);
     setError('');
     setRefine('');
@@ -269,7 +337,7 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
         toast.success(`${stage.title} dikunci. Menjalankan ${nextStage.title}…`);
         goToStage(nextStage.id, { auto: true });
       } else {
-        toast.success('Sepuluh tahap selesai. Lanjut ke tab Fitur & Task.');
+        toast.success(`${stageMeta.length} tahap selesai. Lanjut ke tab Fitur & Task.`);
         onChanged();
       }
     } catch (err) {
@@ -391,8 +459,15 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
           <button
             type="button"
             className="btn btn-ghost mt-4"
-            onClick={() => {
-              cancelRef.current?.();
+            onClick={async () => {
+              // Menutup aliran tidak lagi menghentikan apa pun, jadi pembatalan
+              // harus dikatakan ke server secara eksplisit.
+              try {
+                await post(`/api/plans/${plan.id}/stop`, { stage: stage.id });
+              } catch (err) {
+                toast.error(err.message);
+              }
+              detachRef.current?.();
               setStream(null);
             }}
           >

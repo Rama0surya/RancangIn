@@ -14,6 +14,12 @@ const KINDS = new Set(['text', 'single', 'multi']);
 const MAX_REQUIRED = 5;
 const MAX_OPTIONAL = 4;
 
+// Plafon keseluruhan, bukan target. Model boleh — dan sebaiknya — berhenti jauh
+// sebelum ini; delapan pertanyaan yang cukup lebih baik daripada tujuh belas yang
+// dipaksakan. Angka ini hanya menjaga interogasi tidak berputar tanpa ujung pada
+// ide yang memang rumit. Batas per putaran tetap ada di normalizeQuestions.
+export const MAX_TOTAL_QUESTIONS = 17;
+
 const clean = (s) =>
   String(s ?? '')
     .replace(/\*\*/g, '')
@@ -39,6 +45,7 @@ const rowToQuestion = (r) => ({
   kind: r.kind,
   options: parseArr(r.options_json),
   choices: parseArr(r.choices_json),
+  suggestion: r.suggestion || '',
   answerText: r.answer_text,
   skipped: Boolean(r.skipped),
   answeredAt: r.answered_at
@@ -62,7 +69,13 @@ export function interviewProgress(planId) {
     total: qs.length,
     answered: qs.filter(isAnswered).length,
     requiredTotal: required.length,
-    requiredAnswered: required.filter(isAnswered).length
+    requiredAnswered: required.filter(isAnswered).length,
+    // Jumlah pertanyaan tidak lagi tetap, jadi layar butuh tahu di putaran mana ia
+    // berada dan berapa sisa jatahnya — menampilkan "3/9" saat penyebutnya masih
+    // bisa tumbuh justru menyesatkan.
+    round: qs.length ? qs[qs.length - 1].round : 0,
+    asked: qs.length,
+    budgetLeft: Math.max(0, MAX_TOTAL_QUESTIONS - qs.length)
   };
 }
 
@@ -106,6 +119,46 @@ export function saveAnswer(planId, id, patch) {
   return rowToQuestion(get('SELECT * FROM interview_questions WHERE id = ?', id));
 }
 
+/**
+ * Susulkan saran untuk satu pertanyaan yang belum punya.
+ *
+ * Jalur susulan, bukan jalur utama: saran normalnya lahir bersama pertanyaannya
+ * tanpa biaya tambahan. Ini hanya untuk baris lama yang dibuat sebelum kolomnya
+ * ada. Memakai tier `fast` — paling murah, dan tugasnya memang ringan.
+ */
+export async function suggestAnswer({ plan, id, ctx, signal, userId }) {
+  const row = get('SELECT * FROM interview_questions WHERE id = ? AND plan_id = ?', id, plan.id);
+  if (!row) return null;
+
+  const q = rowToQuestion(row);
+  if (q.suggestion) return q;
+
+  const pilihan = q.options.length ? `\nPilihan yang tersedia: ${q.options.join(', ')}` : '';
+  const { text } = await completeTier({
+    tier: 'fast',
+    system:
+      'Kamu menebak jawaban yang paling masuk akal untuk sebuah pertanyaan perencanaan produk. ' +
+      'Balas HANYA jawabannya, satu kalimat, tanpa pembuka dan tanpa tanda kutip.',
+    messages: [
+      {
+        role: 'user',
+        content: `IDE:\n${ctx.idea}\n\nPERTANYAAN: ${q.question}${pilihan}\n\nJawaban tebakanmu:`
+      }
+    ],
+    maxTokens: 200,
+    signal,
+    purpose: 'interview:suggest',
+    planId: plan.id,
+    userId
+  });
+
+  const suggestion = clean(text).split('\n')[0].slice(0, 300);
+  if (!suggestion) return q;
+
+  run('UPDATE interview_questions SET suggestion = ? WHERE id = ? AND plan_id = ?', suggestion, id, plan.id);
+  return rowToQuestion(get('SELECT * FROM interview_questions WHERE id = ?', id));
+}
+
 export function resetInterview(planId) {
   tx(() => {
     run('DELETE FROM interview_questions WHERE plan_id = ?', planId);
@@ -137,7 +190,18 @@ export function interviewTranscript(planId) {
     if (q.choices.length) parts.push(q.choices.join(', '));
     if (q.answerText.trim()) parts.push(q.answerText.trim());
 
-    const answer = parts.length ? parts.join(' — ') : q.skipped ? '(dilewati pengguna)' : '(belum dijawab)';
+    // Pertanyaan yang dilewati dulu menjadi lubang — tahap Brief membaca
+    // "(dilewati pengguna)" lalu tetap harus mengarang sendiri. Sekarang saran
+    // yang sudah disusun model dipakai, dan dilabeli jujur sebagai asumsi supaya
+    // tahap berikutnya tahu mana yang datang dari pengguna dan mana yang tidak.
+    const answer = parts.length
+      ? parts.join(' — ')
+      : q.skipped
+        ? q.suggestion
+          ? `(dilewati — asumsi model: ${q.suggestion})`
+          : '(dilewati pengguna)'
+        : '(belum dijawab)';
+
     lines.push(`\nPERTANYAAN: ${q.question}\nJAWABAN: ${answer}`);
   });
 
@@ -152,11 +216,16 @@ export function interviewTranscript(planId) {
  * Batas jumlah ditegakkan di sini, bukan diserahkan pada kepatuhan model — terukur:
  * pada putaran susulan model pernah mengembalikan 5 pertanyaan padahal diminta
  * maksimal 4, dan tanpa penjagaan ini formnya terus membengkak tiap putaran.
+ *
+ * `budget` adalah sisa jatah keseluruhan (MAX_TOTAL_QUESTIONS dikurangi yang sudah
+ * ditanyakan). Batas per putaran dan plafon keseluruhan keduanya berlaku; yang
+ * lebih ketat yang menang.
  */
-export function normalizeQuestions(items, round = 1) {
+export function normalizeQuestions(items, round = 1, budget = MAX_TOTAL_QUESTIONS) {
   const follow = round > 1;
-  const maxRequired = follow ? 4 : MAX_REQUIRED;
-  const maxOptional = follow ? 0 : MAX_OPTIONAL;
+  const room = Math.max(0, Number.isFinite(budget) ? budget : MAX_TOTAL_QUESTIONS);
+  const maxRequired = Math.min(follow ? 4 : MAX_REQUIRED, room);
+  const maxOptional = Math.min(follow ? 0 : MAX_OPTIONAL, Math.max(0, room - maxRequired));
   const out = [];
 
   for (const raw of items || []) {
@@ -175,7 +244,16 @@ export function normalizeQuestions(items, round = 1) {
     // buang supaya tidak muncul dua kali.
     options = options.filter((o) => !/^(lainnya|other|lain-lain)$/i.test(o));
 
-    out.push({ question, hint: clean(raw.hint || raw.keterangan || ''), kind, options, required: raw.required !== false });
+    out.push({
+      question,
+      hint: clean(raw.hint || raw.keterangan || ''),
+      // Jawaban yang dipakai kalau pertanyaan ini dilewati. Dibuat bersamaan dengan
+      // pertanyaannya, jadi tidak ada panggilan model tambahan untuk memperolehnya.
+      suggestion: clean(raw.suggestion || raw.saran || raw.assumedAnswer || ''),
+      kind,
+      options,
+      required: raw.required !== false
+    });
   }
 
   const required = out.filter((q) => q.required).slice(0, maxRequired);
@@ -183,8 +261,8 @@ export function normalizeQuestions(items, round = 1) {
 
   // Kelebihan pertanyaan wajib diturunkan jadi opsional daripada dibuang —
   // pertanyaannya tetap berguna, hanya tidak lagi menghalangi.
-  const room = Math.max(0, maxOptional - optional.length);
-  const demoted = out.filter((q) => q.required).slice(maxRequired, maxRequired + room);
+  const spare = Math.max(0, maxOptional - optional.length);
+  const demoted = out.filter((q) => q.required).slice(maxRequired, maxRequired + spare);
 
   return [...required, ...optional, ...demoted.map((q) => ({ ...q, required: false }))];
 }
@@ -199,8 +277,8 @@ function insertQuestions(planId, round, items) {
     items.forEach((q, i) => {
       run(
         `INSERT INTO interview_questions
-           (id, plan_id, round, position, required, question, hint, kind, options_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, plan_id, round, position, required, question, hint, suggestion, kind, options_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         newId(),
         planId,
         round,
@@ -208,6 +286,7 @@ function insertQuestions(planId, round, items) {
         q.required ? 1 : 0,
         q.question,
         q.hint,
+        q.suggestion || '',
         q.kind,
         JSON.stringify(q.options),
         nowIso()
@@ -225,6 +304,8 @@ function insertQuestions(planId, round, items) {
  */
 export async function generateQuestions({ plan, round = 1, ctx, extra = '', signal, userId }) {
   const follow = round > 1;
+  const asked = questionsOf(plan.id).length;
+  const budget = Math.max(0, MAX_TOTAL_QUESTIONS - asked);
 
   const body = follow
     ? interviewForm.followUpFirst(ctx, interviewTranscript(plan.id))
@@ -232,7 +313,7 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
 
   const { text, model, fallback } = await completeTier({
     tier: 'reasoning',
-    system: follow ? interviewForm.followUpSystem : interviewForm.system,
+    system: follow ? interviewForm.followUpSystem({ asked, budget }) : interviewForm.system,
     // Bahan dari tab Konteks ikut dibaca supaya pertanyaannya tidak mengulang hal
     // yang sudah kamu jelaskan di sana.
     messages: [{ role: 'user', content: extra ? `${body}\n\n${extra}` : body }],
@@ -257,7 +338,7 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
   }
 
   const assumptions = (Array.isArray(parsed?.assumptions) ? parsed.assumptions : []).map(clean).filter(Boolean);
-  const questions = normalizeQuestions(parsed?.questions, round);
+  const questions = normalizeQuestions(parsed?.questions, round, budget);
 
   if (!questions.length) {
     throw new Error('Model tidak menghasilkan pertanyaan yang bisa dipakai. Coba jalankan ulang tahap ini.');

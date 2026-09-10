@@ -38,7 +38,7 @@ function Options({ question, busy, onToggle }) {
   );
 }
 
-function Question({ index, question, busy, onChoices, onText, onSkip }) {
+function Question({ index, question, busy, onChoices, onText, onSkip, onUseSuggestion }) {
   const [text, setText] = useState(null); // null = belum diketik, pakai nilai server
   const [otherOpen, setOtherOpen] = useState(Boolean(question.answerText));
   const timer = useRef(null);
@@ -62,6 +62,21 @@ function Question({ index, question, busy, onChoices, onText, onSkip }) {
       // Pilihan tunggal: klik yang sama sekali lagi membatalkannya.
       onChoices(has ? [] : [opt]);
     }
+  }
+
+  /**
+   * Terima saran model sebagai jawaban.
+   *
+   * Keadaan lokal ikut disetel, bukan hanya server: `value` membaca `text` lebih
+   * dulu, jadi tanpa ini isian yang sempat diketik lalu dilewati akan tetap
+   * tertampil dan menutupi saran yang baru saja diterima. Untuk pertanyaan
+   * berpilihan, saran masuk lewat kolom "Lainnya" — jadi kolomnya dibuka.
+   */
+  function acceptSuggestion(suggestion) {
+    clearTimeout(timer.current);
+    setText(suggestion);
+    if (!isText) setOtherOpen(true);
+    onUseSuggestion(suggestion);
   }
 
   const answered = question.choices.length > 0 || value.trim().length > 0;
@@ -95,6 +110,26 @@ function Question({ index, question, busy, onChoices, onText, onSkip }) {
           {question.skipped ? 'Batal lewati' : 'Lewati'}
         </button>
       </div>
+
+      {/* Melewati pertanyaan tidak lagi meninggalkan lubang. Model sudah menyusun
+          jawaban yang akan ia asumsikan; di sini asumsi itu ditunjukkan terus
+          terang, dan pengguna boleh menerimanya sekali klik. */}
+      {question.skipped && question.suggestion && (
+        <div className="mt-3 ml-8 rounded-lg border border-dashed border-line px-3 py-2.5">
+          <p className="text-xs leading-relaxed text-muted">
+            <span className="text-faint">Model akan menganggap:</span> {question.suggestion}
+          </p>
+          <button
+            type="button"
+            className="btn btn-quiet mt-2 !min-h-7 !px-2 !text-xs"
+            disabled={busy}
+            onClick={() => acceptSuggestion(question.suggestion)}
+          >
+            <Check size={12} />
+            Pakai jawaban ini
+          </button>
+        </div>
+      )}
 
       <div className="mt-3 pl-8">
         {isText ? (
@@ -199,6 +234,9 @@ export default function InterviewForm({ planId, busy, onRestart }) {
     );
   }
 
+  // onUseSuggestion sengaja memakai jalur yang sama dengan mengetik: menerima saran
+  // berarti mengisi jawabannya, dan saveAnswer di server otomatis mencabut status
+  // "dilewati" begitu kolomnya ada isinya.
   const render = (q, i) => (
     <Question
       key={q.id}
@@ -208,6 +246,7 @@ export default function InterviewForm({ planId, busy, onRestart }) {
       onChoices={(choices) => save(q.id, { choices })}
       onText={(text) => save(q.id, { text })}
       onSkip={(skipped) => save(q.id, { skipped })}
+      onUseSuggestion={(text) => save(q.id, { text })}
     />
   );
 
@@ -224,7 +263,8 @@ export default function InterviewForm({ planId, busy, onRestart }) {
           <div>
             <h3 className="text-sm font-semibold">Beberapa pertanyaan</h3>
             <p className="mt-0.5 text-xs text-muted">
-              Biar brief-nya lebih akurat. Jawabanmu tersimpan sendiri — tidak perlu menekan apa pun.
+              Biar brief-nya lebih akurat. Jawabanmu tersimpan sendiri — tidak perlu menekan apa pun. Yang tidak
+              kamu mengerti boleh dilewati; model akan memakai asumsinya sendiri.
             </p>
           </div>
           <span className="flex items-center gap-1.5 text-xs">
@@ -239,8 +279,12 @@ export default function InterviewForm({ planId, busy, onRestart }) {
                 <span className="text-ok">Tersimpan</span>
               </>
             )}
+            {/* Dulu "3/9". Sejak jumlah pertanyaan ditentukan model dan bisa
+                bertambah tiap putaran, penyebut tetap justru menyesatkan —
+                pengguna mengira tinggal enam lagi padahal bisa muncul lagi. */}
             <span className="font-mono tabular-nums text-faint">
-              {progress.answered}/{progress.total}
+              {progress.answered} dari {progress.asked ?? progress.total} terjawab
+              {progress.round > 1 && ` · putaran ${progress.round}`}
             </span>
           </span>
         </div>

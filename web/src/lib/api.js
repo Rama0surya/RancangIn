@@ -135,8 +135,17 @@ export function subscribe(path, on = {}) {
   const source = new EventSource(path, { withCredentials: true });
 
   for (const [name, handler] of Object.entries(on)) {
-    if (name === 'error') continue;
     source.addEventListener(name, (e) => {
+      // Dua kejadian berbeda memakai nama yang sama: `error` bawaan EventSource
+      // (yang menyala tiap kali ia menyambung ulang, dan itu normal) dan event
+      // `error` yang benar-benar dikirim server. Yang membedakan keduanya adalah
+      // ada tidaknya data — kejadian bawaan tidak membawanya.
+      //
+      // Dulu handler bernama `error` dilewati sepenuhnya demi menghindari
+      // kekeliruan itu, tapi akibatnya pesan gagal dari server tidak pernah
+      // sampai ke layar sama sekali.
+      if (name === 'error' && e?.data === undefined) return;
+
       try {
         handler(JSON.parse(e.data));
       } catch {
@@ -145,8 +154,8 @@ export function subscribe(path, on = {}) {
     });
   }
 
-  // EventSource memicu error juga saat sedang menyambung ulang; itu normal
-  // dan tidak perlu diteruskan sebagai kegagalan ke pemanggil.
+  // Putusnya sambungan tidak diteruskan sebagai kegagalan: EventSource memang
+  // menyambung ulang sendiri, dan itulah gunanya di sini.
   source.onerror = () => {};
 
   return () => source.close();

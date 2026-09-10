@@ -11,6 +11,7 @@ import { closeDb } from './db.js';
 import { createRouter } from './lib/router.js';
 import { json, text, sendError, assertSameOrigin, HttpError } from './lib/http.js';
 import { warmUp, tierReport, catalogInfo } from './llm/router.js';
+import { markInterruptedRuns } from './pipeline/jobs.js';
 import { register as registerAuth } from './routes/auth.js';
 import { register as registerPlans } from './routes/plans.js';
 import { register as registerBoard } from './routes/board.js';
@@ -171,10 +172,14 @@ server.listen(CFG.port, CFG.host, async () => {
   for (const p of CFG.problems) console.warn(`  ! ${p}`);
   for (const w of CFG.warnings) console.warn(`  ~ ${w}`);
 
+  // Tahap berjalan hidup di memori. Proses yang mati di tengah generate
+  // meninggalkan baris bertanda 'running' yang tidak akan pernah selesai.
+  markInterruptedRuns();
+
   await warmUp();
   const cat = catalogInfo();
   console.log(`  model    : ${cat.loaded ? `${cat.size} tersedia` : `katalog gagal dibaca (${cat.error})`}`);
-  for (const [tier, models] of Object.entries(tierReport())) {
+  for (const [tier, models] of Object.entries(tierReport({ raw: true }))) {
     const ready = models.filter((m) => m.inCatalog !== false && !m.cooling);
     console.log(`      ${tier.padEnd(9)} ${ready.length}/${models.length} siap — utama: ${ready[0]?.model || 'tidak ada'}`);
   }

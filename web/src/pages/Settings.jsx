@@ -66,6 +66,25 @@ export default function Settings() {
     }
   }
 
+  /**
+   * Saklar darurat. Bawaannya mati, dan memang harus begitu: model yang dipilih
+   * admin adalah satu-satunya yang dipakai, supaya tagihan dan kualitas keluaran
+   * bisa diramalkan. Menyalakannya hanya masuk akal sementara — misalnya saat
+   * saldo penyedia utama belum terisi dan pekerjaan tetap harus jalan.
+   */
+  async function saveFallback(on) {
+    try {
+      await put('/api/settings/fallback', { allowFallback: on });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['models'] }),
+        qc.invalidateQueries({ queryKey: ['health'] })
+      ]);
+      toast.success(on ? 'Cadangan diizinkan sementara' : 'Kembali ke model pilihan saja');
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
   async function createToken(e) {
     e.preventDefault();
     try {
@@ -170,7 +189,7 @@ export default function Settings() {
 
       <Section
         title="Model yang dipakai"
-        description="Berlaku untuk semua plan. Model pilihan dicoba lebih dulu; kalau sedang tidak bisa dipakai, permintaan tetap jalan lewat cadangan di .env dan kamu diberi tahu pengalihannya."
+        description="Berlaku untuk semua plan. Model yang kamu pilih di sini adalah satu-satunya yang dipakai — kalau ia gagal, permintaannya gagal, bukan diam-diam dikerjakan model lain."
       >
         {models.isLoading ? (
           <Spinner />
@@ -191,7 +210,7 @@ export default function Settings() {
                 <ModelPicker
                   id={`tier-${tier}`}
                   title={`Model untuk tier ${tier}`}
-                  note={`Dipakai di: ${info.use}. Model yang sedang habis token tetap bisa dipilih — pilihannya tersimpan dan kembali terpakai begitu penyedianya hidup lagi.`}
+                  note={`Dipakai di: ${info.use}. Model yang sedang tidak tersedia tetap bisa dipilih — pilihannya tersimpan dan kembali terpakai begitu penyedianya hidup lagi.`}
                   value={info.global}
                   fallbackTo={info.env?.[0] || ''}
                   fallbackLabel="Ikut .env"
@@ -204,6 +223,27 @@ export default function Settings() {
               </div>
             ))}
 
+            <div className="rounded-lg border border-line bg-raised px-3 py-2.5">
+              <label className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 shrink-0"
+                  checked={Boolean(models.data?.allowFallback)}
+                  disabled={!canEditModels}
+                  onChange={(e) => saveFallback(e.target.checked)}
+                />
+                <span className="min-w-0">
+                  <span className="text-xs font-medium">Izinkan cadangan sementara</span>
+                  <span className="mt-0.5 block text-[0.68rem] leading-relaxed text-muted">
+                    Keadaan darurat saja. Saat menyala, permintaan yang gagal jatuh ke rantai model di{' '}
+                    <code className="rounded bg-surface px-1">.env</code> alih-alih berhenti — berguna kalau saldo
+                    penyedia utama belum terisi. Matikan lagi setelah beres, supaya model yang benar-benar dipakai
+                    kembali sama dengan yang kamu pilih di atas.
+                  </span>
+                </span>
+              </label>
+            </div>
+
             {!canEditModels && (
               <p className="text-xs text-muted">
                 Hanya admin yang bisa mengubah setelan ini, karena berlaku untuk plan semua orang dan ikut
@@ -212,8 +252,14 @@ export default function Settings() {
               </p>
             )}
 
+            {/* Alamat gateway hanya dikirim server ke admin. Untuk yang lain,
+                jumlah model di katalog sudah cukup menjawab "apakah tersambung". */}
             <p className="text-[0.68rem] text-faint">
-              Gateway: <code className="rounded bg-raised px-1">{health.data?.llm?.gateway}</code> ·{' '}
+              {health.data?.llm?.gateway && (
+                <>
+                  Gateway: <code className="rounded bg-raised px-1">{health.data.llm.gateway}</code> ·{' '}
+                </>
+              )}
               {models.data?.catalog?.size || 0} model di katalog
             </p>
           </div>

@@ -16,6 +16,8 @@ import {
   planPrefs,
   effectiveChain,
   normalizePrefs,
+  allowFallback,
+  setAllowFallback,
   TIERS
 } from '../llm/router.js';
 import { workspacesOf, planFor } from '../store.js';
@@ -59,44 +61,58 @@ export function register(router) {
       dbError = err.message;
     }
 
-    const catalog = catalogInfo();
-    const tiers = tierReport();
-    const tierReady = Object.fromEntries(
-      Object.entries(tiers).map(([t, models]) => [t, models.filter((m) => m.inCatalog !== false && !m.cooling).length])
-    );
-
-    const llmOk = Boolean(CFG.apiKey) && Object.values(tierReady).every((n) => n > 0);
-    const ok = dbOk && llmOk && !CFG.problems.length;
-    const status = ok ? 200 : 503;
-    const uptimeSeconds = Math.round((Date.now() - STARTED) / 1000);
-
-    // Rinciannya menyebut alamat gateway model dan path basis data. Tidak ada
-    // alasan menyiarkan itu ke siapa pun yang membuka domainnya, sementara
-    // seluruh halaman aplikasi memang sudah di balik login.
-    //
-    // Healthcheck Docker tidak terpengaruh: ia hanya membaca kode status, dan
-    // kode statusnya tetap 200/503 seperti sebelumnya.
+    // Rincian di bawah menyebut alamat gateway dan path basis data, dan lastError
+    // menyebut saldo serta kuota penyedia. Keduanya ditentukan oleh siapa yang
+    // bertanya, jadi pemirsanya dikenali sekali di sini.
     let viewer = null;
     try {
       viewer = requireUser(req);
     } catch {
       /* anonim: cukup kesimpulannya */
     }
+    const viewerIsAdmin = viewer?.role === 'admin';
+
+    const catalog = catalogInfo();
+    const tiers = tierReport({ raw: viewerIsAdmin });
+    const tierReady = Object.fromEntries(
+      Object.entries(tiers).map(([t, models]) => [t, models.filter((m) => m.inCatalog !== false && !m.cooling).length])
+    );
+
+    // Sengaja TIDAK menghitung pendinginan. Sejak mode strict, sebuah tier bisa
+    // berisi satu model saja — dan model itu didinginkan beberapa menit setiap kali
+    // penyedianya tersendat. Dengan aturan lama, jeda sesaat itu membuat /api/health
+    // membalas 503 dan healthcheck Docker menandai container unhealthy padahal tidak
+    // ada yang rusak. Pendinginan tetap dilaporkan lewat tierReady untuk admin.
+    const tierInCatalog = Object.fromEntries(
+      Object.entries(tiers).map(([t, models]) => [t, models.filter((m) => m.inCatalog !== false).length])
+    );
+    const llmOk = Boolean(CFG.apiKey) && Object.values(tierInCatalog).every((n) => n > 0);
+    const ok = dbOk && llmOk && !CFG.problems.length;
+    const status = ok ? 200 : 503;
+    const uptimeSeconds = Math.round((Date.now() - STARTED) / 1000);
+
+    // Healthcheck Docker tidak terpengaruh: ia hanya membaca kode status, dan
+    // kode statusnya tetap 200/503 seperti sebelumnya.
     if (!viewer) return json(res, status, { ok, uptimeSeconds });
 
     json(res, status, {
       ok,
       uptimeSeconds,
-      db: { ok: dbOk, error: dbError, path: CFG.dbPath },
+      // Alamat gateway (saat ini alamat Tailscale internal) dan path basis data
+      // adalah bentuk infrastruktur, bukan sesuatu yang bisa ditindaklanjuti
+      // pengguna biasa. Pesan error sudah berhenti menyebutkannya; tidak masuk akal
+      // kalau halaman Setelan justru memampangkannya untuk semua orang.
+      db: { ok: dbOk, error: viewerIsAdmin ? dbError : '', path: viewerIsAdmin ? CFG.dbPath : undefined },
       llm: {
         ok: llmOk,
-        gateway: CFG.baseUrl,
+        gateway: viewerIsAdmin ? CFG.baseUrl : undefined,
         keyPresent: Boolean(CFG.apiKey),
         catalog,
         tierReady
       },
-      problems: CFG.problems,
-      warnings: CFG.warnings
+      // Isi problems/warnings menyebut nama variabel .env dan keadaan konfigurasi.
+      problems: viewerIsAdmin ? CFG.problems : [],
+      warnings: viewerIsAdmin ? CFG.warnings : []
     });
   });
 
@@ -132,12 +148,32 @@ export function register(router) {
       };
     }
 
+    const isAdmin = user.role === 'admin';
+
     json(res, 200, {
-      models: catalogList(),
+      models: catalogList({ raw: isAdmin }),
       tiers,
       catalog: catalogInfo(),
-      canEditGlobal: user.role === 'admin'
+      canEditGlobal: isAdmin,
+      allowFallback: allowFallback(),
+      strict: !allowFallback()
     });
+  });
+
+  /**
+   * Saklar darurat cadangan. Khusus admin.
+   *
+   * Bawaannya MATI: model yang dipilih admin adalah satu-satunya yang dipakai, dan
+   * kegagalannya dilaporkan apa adanya alih-alih ditambal model lain diam-diam.
+   * Dinyalakan sementara ketika saldo penyedia utama belum terisi.
+   */
+  router.put('/api/settings/fallback', async (req, res) => {
+    requireAdmin(req);
+    const body = await readJson(req);
+    if (typeof body?.allowFallback !== 'boolean') throw badRequest('allowFallback harus true atau false');
+
+    const on = setAllowFallback(body.allowFallback);
+    json(res, 200, { allowFallback: on, strict: !on, tiers: tierReport({ raw: true }) });
   });
 
   /**
@@ -149,12 +185,22 @@ export function register(router) {
     const body = await readJson(req);
     const wanted = body?.models && typeof body.models === 'object' ? body.models : body || {};
 
-    const clean = normalizePrefs(wanted);
-    for (const [tier, want] of Object.entries(wanted)) {
+    // Digabung, bukan ditimpa utuh. Bedanya baru terasa sejak ada model bawaan yang
+    // benar-benar tersimpan: normalizePrefs mengisi tier yang tidak disebut dengan
+    // null, jadi mengirim {"draft": X} saja DULU ikut menghapus pilihan reasoning dan
+    // fast tanpa suara. Antarmuka memang selalu mengirim ketiganya, tapi kontrak yang
+    // menghapus setelan yang tidak disebut adalah jebakan — dan yang terhapus di sini
+    // adalah model yang menentukan tagihan semua orang.
+    //
+    // Mengirim null secara eksplisit tetap berarti "kembali ikut .env".
+    const diminta = Object.fromEntries(Object.entries(wanted).filter(([tier]) => TIERS.includes(tier)));
+    const clean = normalizePrefs({ ...globalPrefs(), ...diminta });
+
+    for (const [tier, want] of Object.entries(diminta)) {
       if (want && !clean[tier]) throw badRequest(`Nama model untuk tier "${tier}" tidak valid`);
     }
 
-    json(res, 200, { models: setGlobalPrefs(clean), tiers: tierReport() });
+    json(res, 200, { models: setGlobalPrefs(clean), tiers: tierReport({ raw: true }) });
   });
 
   /* -------------------------------------------------------------- statistik */
@@ -195,7 +241,8 @@ export function register(router) {
          FROM users u ORDER BY u.created_at`
       ),
       usage: usageSummary({ sinceIso: since }),
-      tiers: tierReport(),
+      tiers: tierReport({ raw: true }),
+      allowFallback: allowFallback(),
       catalog: catalogInfo(),
       recentPlans: all(
         `SELECT p.id, p.name, p.updated_at, w.name AS workspace
@@ -208,7 +255,7 @@ export function register(router) {
   router.post('/api/admin/refresh-catalog', async (req, res) => {
     requireAdmin(req);
     await refreshCatalog({ force: true });
-    json(res, 200, { catalog: catalogInfo(), tiers: tierReport() });
+    json(res, 200, { catalog: catalogInfo(), tiers: tierReport({ raw: true }) });
   });
 
   router.get('/api/usage', (req, res, { url }) => {

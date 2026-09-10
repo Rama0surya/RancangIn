@@ -75,7 +75,7 @@ const MIGRATIONS = [
     );
     CREATE INDEX idx_plans_workspace ON plans(workspace_id, updated_at DESC);
 
-    -- Gerbang sepuluh tahap. status: todo | draft | locked
+    -- Gerbang tahap pipeline. status: todo | draft | locked
     CREATE TABLE plan_stages (
       plan_id    TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
       stage_id   TEXT NOT NULL,
@@ -263,6 +263,35 @@ const MIGRATIONS = [
     -- setelan global; kunci yang hilang atau bernilai null berarti "ikut global".
     -- Plan lama otomatis bernilai '{}', jadi perilakunya persis seperti sebelumnya.
     ALTER TABLE plans ADD COLUMN model_overrides TEXT NOT NULL DEFAULT '{}';
+    `
+  },
+
+  {
+    id: 4,
+    name: 'strict-model-dan-interogasi-adaptif',
+    sql: `
+    -- Jawaban yang akan diasumsikan model kalau pertanyaan ini dilewati. Dibuat
+    -- bersamaan dengan pertanyaannya, jadi tidak ada panggilan model tambahan.
+    ALTER TABLE interview_questions ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
+
+    -- Jejak eksekusi tahap yang kini lepas dari umur koneksi HTTP. Dipakai untuk
+    -- menyambung kembali setelah pengguna pindah tab, dan untuk menandai job yang
+    -- mati karena proses dimulai ulang di tengah jalan.
+    -- run_status: '' | 'running' | 'done' | 'error' | 'stopped' | 'interrupted'
+    ALTER TABLE plan_stages ADD COLUMN run_status TEXT NOT NULL DEFAULT '';
+    ALTER TABLE plan_stages ADD COLUMN run_started_at TEXT;
+
+    -- Model bawaan ditaruh sebagai SETELAN GLOBAL, bukan di rantai .env. Bedanya
+    -- menentukan: rantai .env sengaja dikecualikan dari mode strict, sedangkan
+    -- setelan global adalah pilihan eksplisit sehingga strict berlaku padanya.
+    -- INSERT OR IGNORE supaya database yang sudah punya pilihan admin tidak tertimpa.
+    INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+    VALUES ('models', '{"reasoning":"ds/deepseek-v4-flash","draft":"ds/deepseek-v4-flash","fast":"ds/deepseek-v4-flash"}', datetime('now'));
+
+    -- Saklar darurat admin. '0' = strict (tanpa cadangan). Dinyalakan sementara
+    -- kalau saldo penyedia utama belum terisi.
+    INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+    VALUES ('allow_fallback', '0', datetime('now'));
     `
   }
 ];

@@ -133,7 +133,22 @@ check('katalog model menolak anonim', m.status === 401, `status ${m.status}`);
 head('setelah masuk');
 
 const h2 = await biasa('GET', '/api/health');
-check('rincian kesehatan terbuka untuk yang sudah masuk', Boolean(h2.data?.llm?.gateway), JSON.stringify(h2.data));
+// Yang sudah masuk berhak tahu apakah modelnya siap. Yang TIDAK ia butuhkan adalah
+// bentuk infrastrukturnya: alamat gateway (sebuah alamat Tailscale internal) dan path
+// basis data. Keduanya kini khusus admin, sejalan dengan pesan error yang juga sudah
+// berhenti menyebutnya.
+check('kesiapan model terbuka untuk yang sudah masuk', typeof h2.data?.llm?.tierReady === 'object', JSON.stringify(h2.data));
+
+// Pada database yang benar-benar baru, akun pertama yang didaftarkan skrip ini
+// otomatis jadi admin — jadi pemeriksaan kebocoran hanya bermakna kalau akun
+// "biasa" memang bukan admin.
+if (peranBiasa === 'admin') {
+  skipped('kebocoran infrastruktur — akun uji ini kebetulan admin (database baru)');
+  check('admin justru harus melihat alamat gateway', Boolean(h2.data?.llm?.gateway), JSON.stringify(h2.data?.llm));
+} else {
+  check('alamat gateway tidak dibocorkan ke non-admin', h2.data?.llm?.gateway === undefined, JSON.stringify(h2.data?.llm));
+  check('path basis data tidak dibocorkan ke non-admin', h2.data?.db?.path === undefined, JSON.stringify(h2.data?.db));
+}
 
 const st2 = await biasa('GET', '/api/stats');
 check('/api/stats terbaca', typeof st2.data?.plans === 'number', JSON.stringify(st2.data));
@@ -184,8 +199,42 @@ if (!adaAdmin) {
   check('setelan terbaca kembali', sesudah?.global === pilihan, JSON.stringify(sesudah));
   check('rantai efektif dipimpin model pilihan', sesudah?.effective === pilihan);
   check('pilihan tidak terduplikasi di rantai', new Set(sesudah?.chain).size === (sesudah?.chain || []).length);
-  check('cadangan .env tidak hilang', (sesudah?.chain || []).length >= (sesudah?.env || []).length);
-  check('tier lain tidak ikut berubah', (await admin('GET', '/api/models')).data?.tiers?.fast?.global === null);
+  // Menyimpan satu tier tidak boleh menghapus dua tier lainnya. Sebelum setelan
+  // model punya nilai bawaan, wart ini tidak kelihatan karena semuanya memang null.
+  check(
+    'menyimpan satu tier tidak menghapus tier lain',
+    (await admin('GET', '/api/models')).data?.tiers?.fast?.global === (globalSemula.fast?.global ?? null),
+    `fast sekarang ${(await admin('GET', '/api/models')).data?.tiers?.fast?.global}`
+  );
+
+  // Tapi null yang DISEBUT eksplisit tetap harus membersihkan.
+  await admin('PUT', '/api/settings/models', { models: { fast: null } });
+  check('null eksplisit tetap mengosongkan tier', (await admin('GET', '/api/models')).data?.tiers?.fast?.global === null);
+  await admin('PUT', '/api/settings/models', { models: { fast: globalSemula.fast?.global ?? null } });
+
+  /* ------------------------------------------------------------- strict */
+
+  // Inti perubahannya: model yang dipilih admin adalah SATU-SATUNYA yang dicoba.
+  // Dulu ia hanya ditaruh di depan rantai, sehingga kegagalannya ditambal model
+  // lain diam-diam — dan pemakai mendapat keluaran dari model yang tidak ia pilih.
+
+  check('strict: rantai efektif hanya berisi model pilihan', (sesudah?.chain || []).length === 1, JSON.stringify(sesudah?.chain));
+  check('strict aktif secara bawaan', (await admin('GET', '/api/models')).data?.strict === true);
+
+  const tolakSaklar = await biasa('PUT', '/api/settings/fallback', { allowFallback: true });
+  check('saklar darurat ditolak untuk pengguna biasa', tolakSaklar.status === 401 || tolakSaklar.status === 403, `status ${tolakSaklar.status}`);
+
+  const saklarSampah = await admin('PUT', '/api/settings/fallback', { allowFallback: 'iya' });
+  check('nilai saklar non-boolean ditolak', saklarSampah.status === 400, `status ${saklarSampah.status}`);
+
+  await admin('PUT', '/api/settings/fallback', { allowFallback: true });
+  const darurat = (await admin('GET', '/api/models')).data?.tiers?.draft;
+  check('saklar darurat mengembalikan cadangan .env', (darurat?.chain || []).length > 1, JSON.stringify(darurat?.chain));
+  check('model pilihan tetap memimpin saat darurat', darurat?.effective === pilihan);
+
+  await admin('PUT', '/api/settings/fallback', { allowFallback: false });
+  const kembaliStrict = (await admin('GET', '/api/models')).data?.tiers?.draft;
+  check('saklar dimatikan kembali ke tunggal', (kembaliStrict?.chain || []).length === 1, JSON.stringify(kembaliStrict?.chain));
 }
 
 /* --------------------------------------------------------- timpaan plan */
@@ -215,6 +264,32 @@ if (planId) {
 
   const hapus = await biasa('PATCH', `/api/plans/${planId}`, { modelOverrides: { draft: null } });
   check('timpaan bisa dikosongkan', !hapus.data?.plan?.modelOverrides?.draft);
+
+  /* ------------------------------------------------ eksekusi tahap lepas */
+
+  // Hanya jalur yang TIDAK memanggil model. Menjalankan tahap sungguhan membakar
+  // kredit, dan berkas ini sengaja tetap murah supaya bisa dijalankan sesering apa pun.
+
+  const tahapNgawur = await biasa('POST', `/api/plans/${planId}/run`, { stage: 'tidak-ada' });
+  check('tahap tak dikenal ditolak saat dinyalakan', tahapNgawur.status === 400, `status ${tahapNgawur.status}`);
+
+  const alirNgawur = await biasa('GET', `/api/plans/${planId}/run-stream?stage=tidak-ada`);
+  check('tahap tak dikenal ditolak saat diintip', alirNgawur.status === 400, `status ${alirNgawur.status}`);
+
+  const stopKosong = await biasa('POST', `/api/plans/${planId}/stop`, { stage: 'brief' });
+  check('menghentikan tahap yang tidak jalan tetap aman', stopKosong.status === 200, `status ${stopKosong.status}`);
+  check('tidak ada job yang dilaporkan', stopKosong.data?.job === null, JSON.stringify(stopKosong.data));
+
+  const lihatPlan = await biasa('GET', `/api/plans/${planId}`);
+  check('plan melaporkan tahap berjalan', 'running' in (lihatPlan.data || {}), JSON.stringify(Object.keys(lihatPlan.data || {})));
+  check('plan diam tidak punya tahap berjalan', lihatPlan.data?.running === null);
+
+  // Tahap desain UI/UX ikut terdaftar dan tidak menghalangi Audit.
+  const meta = lihatPlan.data?.stageMeta || [];
+  const desain = meta.find((m) => m.id === 'design');
+  check('tahap desain terdaftar', Boolean(desain), `dapat ${meta.length} tahap`);
+  check('tahap desain menulis berkasnya sendiri', desain?.file === 'docs/06-design.md', JSON.stringify(desain));
+  check('audit tidak bergantung pada tahap desain', !(meta.find((m) => m.id === 'audit')?.needs || []).includes('design'));
 
   // Plan orang lain tidak boleh terbaca lewat parameter planId.
   const orangLain = session();
