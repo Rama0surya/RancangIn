@@ -386,6 +386,41 @@ const MIGRATIONS = [
     -- kosong berarti plan greenfield — perilakunya persis seperti sebelum ini.
     ALTER TABLE plans ADD COLUMN repo_json TEXT NOT NULL DEFAULT '';
     `
+  },
+
+  {
+    id: 9,
+    name: 'perubahan-bertahap',
+    sql: `
+    -- Satu permintaan perubahan terhadap plan yang sudah jadi.
+    --
+    -- Sebelum ini, mengubah satu keputusan berarti membuka kunci tahapnya — dan
+    -- membuka kunci menurunkan SELURUH tahap sesudahnya jadi draf sekaligus.
+    -- Perlindungannya benar, tapi akibatnya iterasi kedua sebuah proyek jadi
+    -- lebih mahal daripada membuat plan baru dari nol.
+    --
+    -- status: open | applied | cancelled
+    CREATE TABLE plan_changes (
+      id            TEXT PRIMARY KEY,
+      plan_id       TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+      request       TEXT NOT NULL,
+      entry_json    TEXT NOT NULL DEFAULT '[]',
+      affected_json TEXT NOT NULL DEFAULT '[]',
+      reason        TEXT NOT NULL DEFAULT '',
+      model         TEXT NOT NULL DEFAULT '',
+      status        TEXT NOT NULL DEFAULT 'open',
+      created_at    TEXT NOT NULL,
+      applied_at    TEXT
+    );
+    CREATE INDEX idx_changes_plan ON plan_changes(plan_id, created_at DESC);
+
+    -- Penanda "isinya tidak bisa dipercaya lagi", TANPA membuang kuncinya.
+    --
+    -- Inilah bedanya dengan membuka kunci: dokumennya tetap terbaca, kemajuannya
+    -- tetap terlihat, dan kamu yang memutuskan tahap mana benar-benar perlu
+    -- dijalankan ulang — bukan sistem yang memutuskan dengan menghapus semuanya.
+    ALTER TABLE plan_stages ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
+    `
   }
 ];
 

@@ -15,6 +15,7 @@ import { modelState } from '../web/src/components/model-health.js';
 import { diffLines, ringkas } from '../web/src/lib/diff.js';
 import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/pipeline/ears.js';
 import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSummary } from '../server/pipeline/repo.js';
+import { impactOf, impactSummary, normalizeEntry, releasable, isApplied, URUTAN } from '../server/pipeline/change.js';
 
 let pass = 0;
 let fail = 0;
@@ -970,6 +971,106 @@ await check('ringkasan memuat yang dibutuhkan layar', () => {
     ? true
     : JSON.stringify(r);
 });
+
+/* --------------------------------------------------- pipeline/change.js */
+
+// Analisis ini menentukan tahap mana yang ditandai basi setelah sebuah perubahan
+// diajukan. Menandai terlalu sedikit meninggalkan dokumen yang saling
+// bertentangan tanpa ada yang tahu; melepas terlalu banyak melakukan hal yang
+// sama, diam-diam.
+
+head('analisis dampak perubahan');
+
+await check('titik masuk ikut terhitung basi', () => eq(impactOf(['tasks']), ['tasks', 'agentkit']));
+
+await check('rantai penuh dari tahap paling awal', () => eq(impactOf(['interrogate']).length, URUTAN.length));
+
+await check('tahap terakhir tidak menyeret apa pun', () => eq(impactOf(['agentkit']), ['agentkit']));
+
+// PRD ditulis empat tahap ke bagian yang berbeda. Bagian yang ditulis LEBIH DULU
+// tidak mungkin terpengaruh oleh yang ditulis sesudahnya.
+await check('mengubah Skema tidak menyeret Alur yang ditulis lebih dulu', () => {
+  const kena = impactOf(['schema']);
+  return !kena.includes('flows') && kena.includes('contract') ? true : kena.join(',');
+});
+
+await check('mengubah Alur menyeret Skema yang membacanya', () =>
+  eq(impactOf(['flows']).includes('schema'), true));
+
+await check('id tahap yang tidak dikenal diabaikan', () => eq(impactOf(['ngawur', 'palsu']), []));
+
+await check('masukan kosong menghasilkan dampak kosong', () =>
+  eq(impactOf([]), []) === true && eq(impactOf(null), []));
+
+await check('dua titik masuk digabung, bukan dijumlah ganda', () => {
+  const a = impactOf(['features', 'tasks']);
+  return eq(a, impactOf(['features']));
+});
+
+await check('hasil selalu berurutan sesuai pipeline', () => {
+  const kena = impactOf(['stack']);
+  const urut = [...kena].sort((x, y) => URUTAN.indexOf(x) - URUTAN.indexOf(y));
+  return eq(kena, urut);
+});
+
+head('pembersihan titik masuk');
+
+await check('duplikat dibuang', () => eq(normalizeEntry(['tasks', 'tasks']), ['tasks']));
+await check('string tunggal diterima', () => eq(normalizeEntry('brief'), ['brief']));
+await check('bukan array dan bukan string jadi kosong', () => eq(normalizeEntry(42), []));
+
+head('ringkasan dampak untuk pengguna');
+
+await check('memisahkan yang diminta dari yang ikut terbawa', () => {
+  const r = impactSummary(['design']);
+  return r.entry.length === 1 && r.cascade.length === 3 && !r.cascade.includes('design')
+    ? true
+    : JSON.stringify(r);
+});
+
+await check('memakai judul tahap kalau diberikan', () =>
+  eq(/Aturan Agent/.test(impactSummary(['agentkit'], { agentkit: 'Aturan Agent' }).text), true));
+
+head('pelepasan basi setelah hasil ternyata sama');
+
+const BASI = impactOf(['features']);
+
+// Inilah penjagaan yang paling penting di berkas ini: dipanggil sebelum ada
+// tahap yang terbukti stabil, ia pernah melepas seluruh rantai sekaligus.
+await check('tanpa tahap yang terbukti stabil, tidak ada yang dilepas', () =>
+  eq(releasable(BASI, [], ['features']), []));
+
+await check('titik masuk tidak pernah dilepas otomatis', () => {
+  const lepas = releasable(BASI, ['features'], ['features']);
+  return !lepas.includes('features') ? true : lepas.join(',');
+});
+
+// Kalau masukan sebuah tahap tidak berubah sama sekali, keluarannya yang lama
+// masih sah — dan itu berlaku sampai ujung rantai.
+await check('hasil yang sama melepas seluruh rantai di bawahnya', () => {
+  const lepas = releasable(BASI, ['features'], ['features']);
+  return lepas.length === BASI.length - 1 ? true : `${lepas.length} dari ${BASI.length - 1}`;
+});
+
+await check('tahap yang belum ditandai basi tidak ikut dilepas', () => {
+  const lepas = releasable(['tasks', 'agentkit'], ['tasks'], ['tasks']);
+  return !lepas.includes('brief') && !lepas.includes('features') ? true : lepas.join(',');
+});
+
+await check('pelepasan berhenti di tahap yang masih membaca dokumen ragu', () => {
+  // design masih basi dan belum terbukti stabil, jadi audit yang membacanya tetap basi.
+  const lepas = releasable(['design', 'audit', 'tasks'], ['tasks'], ['design']);
+  return !lepas.includes('audit') ? true : lepas.join(',');
+});
+
+head('status penyelesaian perubahan');
+
+await check('belum selesai selama masih ada yang basi', () =>
+  eq(isApplied(['features', 'flows'], ['flows']), false));
+
+await check('selesai kalau tidak ada lagi yang basi', () => eq(isApplied(['features', 'flows'], []), true));
+
+await check('daftar terdampak kosong dianggap selesai', () => eq(isApplied([], ['features']), true));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

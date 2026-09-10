@@ -10,12 +10,16 @@ import {
   refineInstruction,
   kickoffPrompt,
   agentsPointer,
-  principlesBlock
+  principlesBlock,
+  changeClassifier
 } from './prompts.js';
 import { laporanEars } from './ears.js';
 import { repoBlock } from './repo.js';
+import { impactOf, releasable, isApplied, normalizeEntry } from './change.js';
+import { openChange, clearStale, staleStages, closeChange } from './change-store.js';
 import { buildLock } from './lock.js';
-import { streamTier } from '../llm/router.js';
+import { extractJson } from '../llm/json.js';
+import { streamTier, completeTier } from '../llm/router.js';
 import {
   readDoc,
   writeDoc,
@@ -62,7 +66,10 @@ export function ensureStages(planId) {
 }
 
 export function stageStates(planId) {
-  const rows = all('SELECT stage_id, status, model, updated_at FROM plan_stages WHERE plan_id = ?', planId);
+  const rows = all(
+    'SELECT stage_id, status, model, updated_at, stale FROM plan_stages WHERE plan_id = ?',
+    planId
+  );
   const map = Object.fromEntries(rows.map((r) => [r.stage_id, r]));
   const out = {};
   for (const s of STAGES) {
@@ -71,6 +78,10 @@ export function stageStates(planId) {
       status: row.status,
       model: row.model,
       updatedAt: row.updated_at,
+      // Basi berarti "isinya tidak bisa dipercaya lagi", BUKAN "terbuka kuncinya".
+      // Dokumennya tetap terbaca dan kuncinya tetap terpasang; ini penanda supaya
+      // kamu tahu mana yang perlu diperiksa, bukan perintah mengulang.
+      stale: Boolean(row.stale),
       open: s.needs.every((n) => map[n]?.status === 'locked')
     };
   }
@@ -346,13 +357,23 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   // bisa dijawab, bukan sekadar "kapan".
   const jejak = { source: `stage:${stageId}`, model: usedModel };
 
+  // Apakah dokumen utamanya benar-benar berubah. writeDoc mengembalikan false
+  // untuk isi yang sama persis — sinyal yang sudah ada sejak riwayat dokumen
+  // dibangun, dan ternyata sinyal itu juga yang memotong rambatan basi.
+  let dokumenBerubah = true;
+
   tx(() => {
     if (stage.mode === 'chat') {
       addMessage(plan.id, 'interrogate', 'assistant', clean);
     } else if (stage.section) {
-      writeDoc(plan.id, stage.file, upsertSection(readDoc(plan.id, stage.file), stage.section, clean), jejak);
+      dokumenBerubah = writeDoc(
+        plan.id,
+        stage.file,
+        upsertSection(readDoc(plan.id, stage.file), stage.section, clean),
+        jejak
+      );
     } else {
-      writeDoc(plan.id, stage.file, clean + '\n', jejak);
+      dokumenBerubah = writeDoc(plan.id, stage.file, clean + '\n', jejak);
     }
 
     if (stageId === 'tasks') writeDoc(plan.id, 'docs/progress.md', buildProgress(clean), jejak);
@@ -367,16 +388,91 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     setStage(plan.id, stageId, { status: 'draft', model: usedModel });
   });
 
+  const perubahan = tandaiSelesai(plan.id, stageId, dokumenBerubah);
+
   emit('done', {
     stage: stageId,
     file: stage.file || null,
     content: clean,
     model: usedModel,
     truncated: finish === 'length',
+    change: perubahan,
     stages: stageStates(plan.id)
   });
 
   return { content: clean, model: usedModel };
+}
+
+/**
+ * Perbarui penanda basi setelah sebuah tahap selesai dijalankan ulang.
+ *
+ * Dua hal terjadi di sini, dan yang kedua yang benar-benar menghemat waktu:
+ *
+ * 1. Tahap yang barusan dijalankan lepas dari status basi. Itu jelas.
+ * 2. Kalau dokumennya ternyata SAMA PERSIS dengan sebelumnya, seluruh tahap di
+ *    bawahnya ikut lepas — masukan mereka tidak berubah, jadi keluaran lama
+ *    mereka masih sah. Ini bukan menebak bahwa modelnya akan menghasilkan hal
+ *    yang sama; ini menyatakan tidak ada alasan menjalankannya sama sekali.
+ *
+ * Tanpa bagian kedua, analisis dampak tidak menghemat apa pun: pipeline ini
+ * rantai lurus, jadi "semua tahap sesudah N" dan "semua yang membaca keluaran N"
+ * kebetulan himpunan yang sama persis untuk kesebelas tahap — terukur.
+ */
+function tandaiSelesai(planId, stageId, dokumenBerubah) {
+  const perubahan = openChange(planId);
+  if (!perubahan) {
+    clearStale(planId, [stageId]);
+    return null;
+  }
+
+  return tx(() => {
+    clearStale(planId, [stageId]);
+
+    if (!dokumenBerubah) {
+      const lepas = releasable(staleStages(planId), [stageId], perubahan.entry);
+      if (lepas.length) {
+        clearStale(planId, lepas);
+        console.log(
+          `[change] ${stageId} menghasilkan dokumen yang sama — ${lepas.length} tahap dilepas: ${lepas.join(', ')}`
+        );
+      }
+    }
+
+    const sisa = staleStages(planId);
+    if (isApplied(perubahan.affected, sisa)) {
+      closeChange(planId, perubahan.id, 'applied');
+      return { ...perubahan, status: 'applied', remaining: [] };
+    }
+    return { ...perubahan, remaining: perubahan.affected.filter((t) => sisa.includes(t)) };
+  });
+}
+
+/**
+ * Tentukan dari tahap mana sebuah permintaan perubahan harus dikerjakan.
+ *
+ * Hanya bagian ini yang diserahkan ke model — pertanyaan penilaian yang tidak
+ * punya jawaban pasti. Tahap mana yang jadi basi karenanya dihitung kode di
+ * pipeline/change.js, karena itu turunan pasti dari dokumen apa yang dibaca tiap
+ * tahap. Pola yang sama dengan lock.js dan ears.js.
+ */
+export async function proposeChange({ plan, request, signal, userId }) {
+  const ctx = buildCtx(plan);
+  const daftar = STAGES.map((s) => `  ${s.id} (${s.no}. ${s.title}) — ${s.blurb}`).join('\n');
+
+  const { text, model } = await completeTier({
+    tier: 'fast',
+    system: changeClassifier.system,
+    messages: [{ role: 'user', content: changeClassifier.first(ctx, request, daftar) }],
+    maxTokens: 4000,
+    signal,
+    purpose: 'change:classify',
+    planId: plan.id,
+    userId
+  });
+
+  const parsed = extractJson(text) || {};
+  const entry = normalizeEntry(parsed.entry);
+  return { entry, affected: impactOf(entry), reason: String(parsed.reason || '').slice(0, 500), model };
 }
 
 /** Gabung beberapa blok prompt, buang yang kosong. Urutannya urutan penulisan. */

@@ -7,6 +7,7 @@ import { extractSection, STATUS_LABEL } from '../lib/doc.js';
 import Markdown from './Markdown.jsx';
 import InterviewForm from './InterviewForm.jsx';
 import ModelPicker from './ModelPicker.jsx';
+import ChangePanel from './ChangePanel.jsx';
 import { StatusDot, Spinner, ErrorNote, cx } from './ui.jsx';
 
 /** Model menandai interogasi selesai dengan kalimat "Cukup. Lanjut ke tahap Brief." */
@@ -45,8 +46,17 @@ function Ladder({ stageMeta, stages, active, onPick }) {
                 <StatusDot status={st.status} size={6} />
                 {s.title}
               </span>
-              <span className="mt-0.5 hidden text-[0.68rem] text-faint lg:block">
-                {disabled ? 'Menunggu tahap sebelumnya' : STATUS_LABEL[st.status]}
+              <span
+                className={cx(
+                  'mt-0.5 hidden text-[0.68rem] lg:block',
+                  st.stale && !disabled ? 'text-warn' : 'text-faint'
+                )}
+              >
+                {disabled
+                  ? 'Menunggu tahap sebelumnya'
+                  : st.stale
+                    ? 'Perlu dijalankan ulang'
+                    : STATUS_LABEL[st.status]}
               </span>
             </span>
           </button>
@@ -371,6 +381,19 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
       </aside>
 
       <section className="min-w-0">
+        {/* Panel ini menentukan sendiri kapan ia tampil. Menjaganya dari luar
+            dengan syarat "semua tahap terkunci" pernah dicoba, dan akibatnya
+            justru kebalikan dari yang dimaksud: menjalankan ulang satu tahap
+            membuatnya jadi draf, syaratnya gugur, dan panelnya hilang tepat
+            ketika perubahan sedang berjalan — bersama tampilan kemajuan dan
+            tombol batalnya. */}
+        <ChangePanel
+          planId={plan.id}
+          stageMeta={stageMeta}
+          onStages={onStages}
+          bisaAjukan={stageMeta.every((s) => plan.stages[s.id]?.status === 'locked')}
+        />
+
         <header ref={headerRef} className="mb-4 scroll-mt-20">
           <h2 className="text-lg font-semibold tracking-tight">
             {stage.no}. {stage.title}
@@ -381,6 +404,12 @@ export default function StagesView({ plan, stageMeta, interrogation, onStages, o
               <StatusDot status={state.status} size={6} />
               {STATUS_LABEL[state.status]}
             </span>
+            {state.stale && (
+              <span className="chip !border-warn !text-warn">
+                <StatusDot status="cooling" size={6} />
+                perlu dijalankan ulang
+              </span>
+            )}
             {stage.file && <code className="rounded bg-raised px-1.5 py-0.5">{stage.file}</code>}
             <span className="flex items-center gap-1">
               tier {stage.tier}

@@ -692,6 +692,45 @@ kalau jawabannya berbeda. Setelah itu boleh menambah maksimal 4 pertanyaan
 
 Keluarkan HANYA JSON. Tanpa kalimat pembuka, tanpa pagar kode markdown.`;
 
+/**
+ * Menentukan tahap mana yang harus DISUNTING untuk mewujudkan sebuah permintaan
+ * perubahan.
+ *
+ * Hanya ini yang diserahkan ke model. Tahap mana yang jadi basi karenanya
+ * dihitung kode di pipeline/change.js — itu turunan pasti dari dokumen apa yang
+ * dibaca tiap tahap, dan model yang diminta menjawabnya akan melewatkan sebagian
+ * sekaligus mengarang sebagian.
+ *
+ * Diminta memilih SESEDIKIT mungkin: tiap tahap tambahan menyeret seluruh rantai
+ * di bawahnya, dan itu biaya yang ditanggung pengguna, bukan model.
+ */
+export const changeClassifier = {
+  system: `${PERSONA}
+
+Kamu menentukan dari tahap mana sebuah permintaan perubahan harus dikerjakan.
+
+Kembalikan JSON saja, tanpa penjelasan di luar JSON:
+{"entry": ["<id tahap>"], "reason": "<satu kalimat, kenapa dari situ>"}
+
+Aturan:
+- Pilih tahap PALING AKHIR yang sudah cukup untuk mewujudkan permintaannya.
+  Memilih tahap yang lebih awal menyeret seluruh tahap di bawahnya ikut diulang.
+- Biasanya SATU tahap sudah cukup. Pilih lebih dari satu hanya kalau permintaannya
+  benar-benar menyentuh dua hal yang tidak saling menurunkan.
+- Kalau permintaannya cuma mengubah cara sebuah task dikerjakan, itu "tasks",
+  bukan "features".
+- Kalau permintaannya menambah atau membuang kemampuan produk, itu "features".
+- Kalau permintaannya mengganti teknologi, itu "stack".
+- Kalau permintaannya tidak jelas menyentuh apa pun, kembalikan entry kosong dan
+  jelaskan apa yang kurang.`,
+
+  first: (ctx, request, daftarTahap) =>
+    `TAHAP YANG TERSEDIA:\n${daftarTahap}\n\n` +
+    `BRIEF:\n"""\n${(ctx.brief || '').slice(0, 1500)}\n"""\n\n` +
+    `RINGKASAN PRD:\n"""\n${(ctx.prd || '').slice(0, 2500)}\n"""\n\n` +
+    `PERMINTAAN PERUBAHAN:\n"""\n${request}\n"""\n\nTentukan titik masuknya.`
+};
+
 export const interviewForm = {
   system: `${PERSONA}
 

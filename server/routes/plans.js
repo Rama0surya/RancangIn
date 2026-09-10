@@ -22,7 +22,16 @@ import {
   tasksOf,
   subfeaturesForPlan
 } from '../store.js';
-import { STAGE_META, STAGE_BY_ID, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
+import {
+  STAGE_META,
+  STAGE_BY_ID,
+  setLock,
+  stageStates,
+  chatHistory,
+  proposeChange
+} from '../pipeline/stages.js';
+import { changesOf, openChange, createChange, closeChange, staleStages } from '../pipeline/change-store.js';
+import { impactSummary } from '../pipeline/change.js';
 import { startJob, stopJob, getJob, snapshotOf, publicJob, runningJobFor } from '../pipeline/jobs.js';
 import { subscribe } from '../lib/bus.js';
 import {
@@ -258,6 +267,69 @@ export function register(router) {
     writeDoc(plan.id, path, String(content ?? ''), { source: 'manual' });
     run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
     json(res, 200, { ok: true, docs: listDocs(plan.id) });
+  });
+
+  /* ------------------------------------------------ perubahan bertahap */
+
+  router.get('/api/plans/:id/changes', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    json(res, 200, {
+      changes: changesOf(plan.id),
+      open: openChange(plan.id),
+      stale: staleStages(plan.id)
+    });
+  });
+
+  /**
+   * Ajukan sebuah perubahan.
+   *
+   * Model menentukan dari tahap mana perubahannya dikerjakan; kode menghitung
+   * tahap mana yang jadi basi karenanya. Tahap terdampak DITANDAI, bukan dibuka
+   * kuncinya — dokumennya tetap terbaca dan kemajuannya tetap terlihat.
+   */
+  router.post('/api/plans/:id/changes', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { request } = await readJson(req);
+
+    const teks = String(request || '').trim();
+    if (teks.length < 10) throw badRequest('Jelaskan perubahannya, satu kalimat pun cukup');
+
+    // Satu perubahan pada satu waktu. Dua perubahan yang berjalan bersamaan
+    // membuat penanda basi tidak bisa dilacak balik ke penyebabnya, dan
+    // pertanyaan "kenapa tahap ini ditandai" jadi tidak terjawab.
+    if (openChange(plan.id)) {
+      throw badRequest('Masih ada perubahan yang sedang dikerjakan. Selesaikan atau batalkan dulu.');
+    }
+
+    const usul = await proposeChange({ plan, request: teks, userId: user.id });
+    if (!usul.entry.length) {
+      throw badRequest(
+        usul.reason ||
+          'Belum jelas tahap mana yang harus diubah. Sebutkan lebih spesifik apa yang mau ditambah, diubah, atau dibuang.'
+      );
+    }
+
+    const judul = Object.fromEntries(STAGE_META.map((s) => [s.id, s.title]));
+    const change = createChange(plan.id, { ...usul, request: teks });
+
+    json(res, 201, {
+      change,
+      summary: impactSummary(usul.entry, judul),
+      stages: stageStates(plan.id)
+    });
+  });
+
+  /** Batalkan perubahan: dokumen diterima apa adanya, seluruh penanda basi hilang. */
+  router.post('/api/plans/:id/changes/:changeId/cancel', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const change = openChange(plan.id);
+    if (!change || change.id !== params.changeId) throw notFound('Perubahan tidak ditemukan atau sudah selesai');
+
+    closeChange(plan.id, change.id, 'cancelled');
+    json(res, 200, { ok: true, stages: stageStates(plan.id) });
   });
 
   /* --------------------------------------------------- pindaian repo */
