@@ -62,17 +62,26 @@ const bool = (name, fallback) => {
 
 /* ------------------------------------------------------------------- model */
 
-// Rantai default berasal dari probe langsung ke 9router: hanya kr/* dan gemini/*flash*
-// yang menjawab. openai/* (429 no credits), ds/* (402), gc/* (403) sengaja tidak
-// dijadikan default, tapi tetap bisa dipakai lewat .env kalau kreditnya sudah diisi.
-// Varian -thinking dan -agentic sengaja TIDAK dipakai: seluruhnya membalas
-// 400 REQUEST_BODY_INVALID di gateway ini untuk bentuk body apa pun, sementara
-// varian biasanya sehat. Menaruhnya di depan rantai hanya membuang satu
-// perjalanan bolak-balik pada setiap panggilan tier ini.
+// Rantai default berasal dari probe langsung ke gateway, dan diperbarui setiap kali
+// keadaan penyedianya berubah. Terakhir diukur 10 September 2026:
+//
+//   ds/*            hidup kembali dan paling cepat (~0,8 detik untuk balasan pendek)
+//   kr/claude-*     hidup, tapi menagih kredit dan jauh lebih lambat
+//   gemini/*flash*  gratis, sering 429
+//   openai/* gc/*   kredit habis / 403
+//
+// kr/claude-sonnet-4.5 sengaja TIDAK memimpin rantai mana pun lagi: ia model
+// termahal di gateway ini dan dulu memimpin dua tier sekaligus. kr/claude-haiku-4.5
+// tetap jadi jaring pengaman terakhir karena murah dan terbukti tidak pernah gagal.
+//
+// Varian -thinking dan -agentic tetap dihindari: seluruhnya membalas
+// 400 REQUEST_BODY_INVALID di gateway ini untuk bentuk body apa pun.
+//
+// Ini hanya NILAI AWAL. Ganti lewat halaman Setelan (tanpa restart) atau MODEL_* di .env.
 const DEFAULT_CHAINS = {
-  reasoning: ['kr/claude-sonnet-4.5', 'kr/glm-5', 'kr/minimax-m2.5', 'gemini/gemini-3.7-flash'],
-  draft: ['kr/claude-sonnet-4.5', 'kr/claude-haiku-4.5', 'gemini/gemini-3.8-flash'],
-  fast: ['gemini/gemini-3.8-flash', 'kr/claude-haiku-4.5', 'gemini/gemini-3.6-flash']
+  reasoning: ['ds/deepseek-v4-flash', 'ds/deepseek-v4-pro', 'gemini/gemini-3.7-flash', 'kr/claude-haiku-4.5'],
+  draft: ['ds/deepseek-v4-flash', 'ds/deepseek-v4-pro', 'gemini/gemini-3.8-flash', 'kr/claude-haiku-4.5'],
+  fast: ['ds/deepseek-v4-flash', 'gemini/gemini-3.8-flash', 'kr/claude-haiku-4.5']
 };
 
 /** Satu variabel boleh berisi beberapa model dipisah koma: yang pertama utama, sisanya cadangan. */

@@ -13,7 +13,9 @@ import {
   completeTier,
   usageSummary,
   globalPrefs,
-  setGlobalPrefs
+  setGlobalPrefs,
+  allowFallback,
+  setAllowFallback
 } from '../server/llm/router.js';
 import { extractJson } from '../server/llm/json.js';
 import { closeDb } from '../server/db.js';
@@ -121,44 +123,65 @@ for (const [label, rusak] of SKENARIO) {
   }
 }
 
-head('pemberitahuan saat model pilihan dilewati');
+head('mode strict: pilihan yang mati TIDAK diam-diam diganti');
 
-// Mencadang saja tidak cukup: dulu penggantian model terjadi tanpa jejak apa pun
-// di layar, sehingga pemakai mengira pilihannya dihormati padahal tidak. Sekarang
-// pilihan yang dilewati wajib menghasilkan event 'fallback' berisi alasannya.
+// Sejak mode strict jadi bawaan, model yang dipilih admin adalah satu-satunya
+// yang dicoba. Pemeriksaan ini menguji KEDUA arah saklarnya, karena keduanya
+// adalah janji ke pemakai:
+//
+//   strict           pilihan mati -> permintaan GAGAL, dengan pesan yang menyebut
+//                    model itu. Diam-diam mengganti model membuat tagihan dan
+//                    kualitas keluaran tidak bisa diramalkan.
+//   allow_fallback   pilihan mati -> dialihkan, TAPI wajib memberi tahu lewat
+//                    event 'fallback' berisi alasannya.
 const semula = globalPrefs();
+const saklarSemula = allowFallback();
+const MATI = 'openai/gpt-5.4-mini'; // ada di katalog, tapi kuotanya habis
+
+async function jalankan() {
+  const hasil = { fallback: null, model: '', teks: '', error: null };
+  try {
+    for await (const ev of streamTier({
+      tier: 'fast',
+      messages: [{ role: 'user', content: 'Balas satu kata: siap' }],
+      maxTokens: 50,
+      purpose: 'llm-check:strict'
+    })) {
+      if (ev.type === 'fallback') hasil.fallback = ev;
+      else if (ev.type === 'model') hasil.model = ev.model;
+      else if (ev.type === 'delta') hasil.teks += ev.text;
+      else if (ev.type === 'end') hasil.model = ev.model;
+    }
+  } catch (err) {
+    hasil.error = err;
+  }
+  return hasil;
+}
+
 try {
-  const MATI = 'openai/gpt-5.4-mini'; // ada di katalog, tapi kuotanya habis
   setGlobalPrefs({ ...semula, fast: MATI });
 
-  let fallback = null;
-  let dipakai = '';
-  let teks = '';
+  setAllowFallback(false);
+  const ketat = await jalankan();
+  if (!ketat.error) bad(`strict: seharusnya gagal, tapi dikerjakan ${ketat.model}`);
+  else if (!ketat.error.message.includes(MATI)) bad(`strict: pesan galat tidak menyebut model pilihan — ${ketat.error.message.slice(0, 90)}`);
+  else ok(`strict  gagal apa adanya — ${ketat.error.message.slice(0, 70)}`);
+  if (ketat.teks.trim()) bad('strict: ada teks keluar padahal model pilihan mati');
 
-  for await (const ev of streamTier({
-    tier: 'fast',
-    messages: [{ role: 'user', content: 'Balas satu kata: siap' }],
-    maxTokens: 50,
-    purpose: 'llm-check:fallback-notice'
-  })) {
-    if (ev.type === 'fallback') fallback = ev;
-    else if (ev.type === 'model') dipakai = ev.model;
-    else if (ev.type === 'delta') teks += ev.text;
-    else if (ev.type === 'end') dipakai = ev.model;
-  }
-
-  if (!fallback) bad(`tidak ada event fallback padahal model pilihan (${MATI}) tidak dipakai`);
-  else if (fallback.from !== MATI) bad(`fallback.from salah: ${fallback.from}`);
-  else if (!fallback.to || fallback.to === MATI) bad(`fallback.to salah: ${fallback.to}`);
-  else if (!fallback.reason) bad('fallback tanpa alasan — pemakai tidak tahu kenapa dialihkan');
-  else ok(`${fallback.from} -> ${fallback.to} (${fallback.reason.slice(0, 60)})`);
-
-  if (teks.trim()) ok(`pekerjaan tetap selesai lewat ${dipakai}`);
-  else bad('pengalihan terjadi tapi hasilnya kosong');
+  setAllowFallback(true);
+  const longgar = await jalankan();
+  if (longgar.error) bad(`cadangan: melempar error, seharusnya tetap selesai — ${longgar.error.message.slice(0, 90)}`);
+  else if (!longgar.fallback) bad('cadangan: tidak ada event fallback padahal model diganti');
+  else if (longgar.fallback.from !== MATI) bad(`cadangan: fallback.from salah — ${longgar.fallback.from}`);
+  else if (!longgar.fallback.reason) bad('cadangan: pengalihan tanpa alasan');
+  else ok(`cadangan  ${longgar.fallback.from} -> ${longgar.fallback.to} (${longgar.fallback.reason.slice(0, 50)})`);
+  if (!longgar.error && longgar.teks.trim()) ok(`cadangan  pekerjaan tetap selesai lewat ${longgar.model}`);
 } catch (err) {
-  bad(`pengalihan melempar error, seharusnya tetap selesai — ${err.message.slice(0, 110)}`);
+  bad(`pemeriksaan strict gagal dijalankan — ${err.message.slice(0, 110)}`);
 } finally {
-  setGlobalPrefs(semula); // setelan sungguhan tidak boleh berubah gara-gara pemeriksaan
+  // Setelan sungguhan tidak boleh berubah gara-gara pemeriksaan.
+  setGlobalPrefs(semula);
+  setAllowFallback(saklarSemula);
 }
 
 head('pemakaian tercatat');

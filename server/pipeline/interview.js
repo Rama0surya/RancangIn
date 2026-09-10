@@ -145,7 +145,13 @@ export async function suggestAnswer({ plan, id, ctx, signal, userId }) {
         content: `IDE:\n${ctx.idea}\n\nPERTANYAAN: ${q.question}${pilihan}\n\nJawaban tebakanmu:`
       }
     ],
-    maxTokens: 200,
+    // 600, bukan 200. ds/deepseek-v4-flash — model bawaan sekarang — adalah model
+    // reasoning: ia menghabiskan token untuk berpikir SEBELUM menulis jawaban.
+    // Terukur langsung: 50 token menghasilkan jawaban KOSONG (habis di reasoning,
+    // finish_reason "length"), dan pada anggaran 200 token berpikirnya sendiri
+    // berayun antara 67 dan 112. Marginnya terlalu tipis — satu lonjakan berpikir
+    // membuat saran jawaban hilang tanpa jejak. Token di sini tidak menagih kredit.
+    maxTokens: 600,
     signal,
     purpose: 'interview:suggest',
     planId: plan.id,
