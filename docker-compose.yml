@@ -31,6 +31,20 @@ services:
       - internal
       - web-network
 
+    # Diikat ke loopback saja, BUKAN 0.0.0.0.
+    #
+    # Jalur utamanya tetap web-network: di server, reverse proxy yang ada di
+    # jaringan itu yang merutekan berdasarkan domain, dan baris ini tidak
+    # mengganggunya sama sekali. Gunanya untuk mesin yang TIDAK punya reverse
+    # proxy di web-network — tanpa ini, container jalan sehat tapi tidak ada
+    # satu pun pintu ke peramban.
+    #
+    # Loopback berarti hanya bisa dibuka dari mesin itu sendiri, jadi menambah
+    # baris ini tidak membuka apa pun ke internet. Hapus kalau kamu memang mau
+    # memaksa seluruh akses lewat proxy.
+    ports:
+      - "127.0.0.1:8710:8710"
+
     volumes:
       - rancang-data:/app/data
 
