@@ -1,7 +1,7 @@
 // Rute Fitur -> Sub-fitur -> Task. Bentuk path mengikuti aplikasi rujukan
 // (/api/plan/features/..., /api/plan/tasks/...) supaya CLI dan frontend seragam.
 
-import { json, readJson, badRequest, notFound } from '../lib/http.js';
+import { json, readJson, badRequest, notFound, conflict } from '../lib/http.js';
 import { openSse } from '../lib/sse.js';
 import { get } from '../db.js';
 import { requireUser } from '../auth.js';
@@ -22,6 +22,7 @@ import {
   taskByCode,
   insertTask,
   replaceTasks,
+  progressAtRisk,
   updateTask,
   deleteTask,
   taskEvents,
@@ -32,6 +33,7 @@ import {
 } from '../store.js';
 import { readDoc } from '../pipeline/documents.js';
 import { parseFeatures, parseTasks, matchTasksToFeatures, generateSubfeatures, generateTasksForFeature } from '../pipeline/decompose.js';
+import { normalizeGraph } from '../pipeline/graph.js';
 import { run, nowIso } from '../db.js';
 
 /** Ambil plan dari id fitur, sekalian memeriksa hak akses. */
@@ -159,7 +161,7 @@ export function register(router) {
    */
   router.post('/api/plan/tasks/generate', async (req, res) => {
     const user = requireUser(req);
-    const { planId, featureId } = await readJson(req);
+    const { planId, featureId, force } = await readJson(req);
 
     if (featureId) {
       const { plan, feature } = viaFeature(user, featureId);
@@ -182,12 +184,28 @@ export function register(router) {
     const plan = planFor(user, planId);
     const parsed = parseTasks(readDoc(plan.id, 'docs/03-tasks.md'));
     if (!parsed.length) {
-      throw badRequest('docs/03-tasks.md belum ada isinya. Jalankan tahap 9 (Task) dulu.');
+      throw badRequest('docs/03-tasks.md belum ada isinya. Jalankan tahap Task dulu.');
     }
+
+    // Menulis ulang daftar task menghapus task yang kodenya tidak ada lagi di dokumen —
+    // berikut statusnya. Kalau yang hilang termasuk pekerjaan yang sudah dikerjakan atau
+    // selesai, berhenti dan katakan; jangan hapus diam-diam.
+    const berisiko = progressAtRisk(plan.id, parsed);
+    if (berisiko.length && !force) {
+      throw conflict(
+        `${berisiko.length} task yang sudah dikerjakan akan hilang karena kodenya tidak ada lagi di dokumen.`,
+        { atRisk: berisiko.map((t) => ({ code: t.code, title: t.title, status: t.status })) }
+      );
+    }
+
+    // Rapikan grafnya sebelum disimpan: rujukan menggantung dibuang, siklus diputus,
+    // dan urutan ditulis ulang secara topologis. Tanpa ini, satu dependensi yang salah
+    // arah membuat `rancang next` tidak pernah menemukan task yang siap dikerjakan.
+    const { tasks: rapi, warnings } = normalizeGraph(parsed);
 
     const features = featuresOf(plan.id);
     const byTitle = new Map(features.map((f) => [f.title, f.id]));
-    const matched = matchTasksToFeatures(parsed, features);
+    const matched = matchTasksToFeatures(rapi, features);
 
     const tasks = replaceTasks(
       plan.id,
@@ -195,7 +213,7 @@ export function register(router) {
     );
     touchPlan(plan.id);
     publish(plan.id, 'tasks.replaced', { count: tasks.length });
-    json(res, 200, { tasks, source: 'dokumen' });
+    json(res, 200, { tasks, source: 'dokumen', warnings });
   });
 
   router.post('/api/plan/tasks/create', async (req, res) => {

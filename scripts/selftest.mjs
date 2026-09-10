@@ -9,6 +9,7 @@ import { upsertSection, readSection, buildProgress, progressFromTasks } from '..
 import { normalizeQuestions } from '../server/pipeline/interview.js';
 import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
 import { resolveChain, normalizePrefs } from '../server/llm/chain.js';
+import { normalizeGraph, readyTasks } from '../server/pipeline/graph.js';
 import { pickClientIp, pickSecure } from '../server/lib/net.js';
 import { modelState } from '../web/src/components/model-health.js';
 
@@ -343,6 +344,68 @@ await check('isi dengan tanda baca dan baris baru terbaca utuh', () => {
   const isi = ['Baris 1: 100% (a-b) [c] {d}', '', 'Baris 2 — tanda pisah.'].join('\n');
   return eq(clientExtractSection(upsertSection('', 'flows', isi), 'flows'), isi);
 });
+
+/* ------------------------------------------------- graf dependensi task */
+
+// Urutan eksekusi seluruh implementasi ditentukan di sini. Satu sisi yang salah arah
+// berarti coding agent membangun endpoint sebelum tabelnya ada.
+
+head('graf dependensi task');
+
+const T = (code, deps = [], extra = {}) => ({ code, title: code, deps, ...extra });
+const kode = (r) => r.tasks.map((t) => t.code);
+
+await check('tanpa dependensi, urutan dokumen dipertahankan', () =>
+  eq(kode(normalizeGraph([T('T-01'), T('T-02'), T('T-03')])), ['T-01', 'T-02', 'T-03']));
+
+await check('dependensi selalu keluar lebih dulu', () =>
+  eq(kode(normalizeGraph([T('T-01', ['T-02']), T('T-02')])), ['T-02', 'T-01']));
+
+await check('rujukan ke task yang tidak ada dibuang', () => {
+  const r = normalizeGraph([T('T-01', ['T-99'])]);
+  return r.tasks[0].deps.length === 0 && r.warnings.length === 1 ? true : JSON.stringify(r);
+});
+
+await check('dependensi ke diri sendiri dibuang', () =>
+  eq(normalizeGraph([T('T-01', ['T-01'])]).tasks[0].deps, []));
+
+// Siklus bukan sekadar tidak rapi: tanpa penjagaan ini, urutan topologis tidak pernah
+// selesai dan tidak ada satu pun task yang pernah dianggap siap dikerjakan.
+await check('siklus dua arah diputus', () => {
+  const r = normalizeGraph([T('T-01', ['T-02']), T('T-02', ['T-01'])]);
+  return r.tasks.length === 2 && r.warnings.some((w) => w.includes('Siklus')) ? true : JSON.stringify(r);
+});
+
+await check('siklus tiga arah diputus dan semua task tetap ada', () => {
+  const r = normalizeGraph([T('T-01', ['T-03']), T('T-02', ['T-01']), T('T-03', ['T-02'])]);
+  return r.tasks.length === 3 ? true : `dapat ${r.tasks.length}`;
+});
+
+await check('tidak ada dependensi yang menunjuk ke belakang setelah diurutkan', () => {
+  const r = normalizeGraph([T('T-01', ['T-03']), T('T-02'), T('T-03', ['T-02'])]);
+  const pos = new Map(r.tasks.map((t, i) => [t.code, i]));
+  const salah = r.tasks.flatMap((t) => t.deps.filter((d) => pos.get(d) > pos.get(t.code)));
+  return salah.length === 0 ? true : `masih maju: ${salah.join(',')}`;
+});
+
+await check('task masukan tidak ikut termutasi', () => {
+  const asli = T('T-01', ['T-99']);
+  normalizeGraph([asli]);
+  return eq(asli.deps, ['T-99']);
+});
+
+// readyTasks inilah yang dipakai `rancang next` untuk memilih task berikutnya.
+await check('hanya task yang dependensinya selesai yang dianggap siap', () => {
+  const siap = readyTasks([
+    T('T-01', [], { status: 'done' }),
+    T('T-02', ['T-01'], { status: 'todo' }),
+    T('T-03', ['T-02'], { status: 'todo' })
+  ]);
+  return eq(siap.map((t) => t.code), ['T-02']);
+});
+
+await check('task yang sudah dikerjakan tidak ditawarkan lagi', () =>
+  eq(readyTasks([T('T-01', [], { status: 'doing' })]).length, 0));
 
 /* ------------------------------------------------------ llm/chain.js */
 

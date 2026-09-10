@@ -255,11 +255,102 @@ async function cmdShow(rest, flags) {
     console.log('');
   }
   if (task.deps.length) console.log(`  ${C.bold('Bergantung pada')}  ${task.deps.join(', ')}\n`);
+  if (task.read?.length) {
+    console.log(`  ${C.bold('Baca')}`);
+    for (const r of task.read) console.log(`    ${r}`);
+    console.log('');
+  }
+  if (task.verify) console.log(`  ${C.bold('Verifikasi')}  ${task.verify}\n`);
   if (task.acceptance.length) {
     console.log(`  ${C.bold('Acceptance criteria')}`);
     for (const a of task.acceptance) console.log(`    - ${a}`);
     console.log('');
   }
+}
+
+/**
+ * Cetak prompt siap tempel untuk satu task.
+ *
+ * Sengaja hanya memuat kontrak + blok task itu sendiri. Prompt pembuka versi lama
+ * menyuruh agent membaca seluruh docs/ — terukur sekitar 30 ribu token per task, yang
+ * pada model bercontext 32k menghabiskan 94% jendela sebelum satu baris kode dibaca.
+ */
+function cetakPrompt(task, planName) {
+  const baca = task.read?.length
+    ? task.read.map((r) => `- ${r}`).join('\n')
+    : '- (tidak ada; kontrak di docs/07-lock.md sudah cukup)';
+
+  console.log(`
+Baca docs/07-lock.md lebih dulu. Itu kontrak proyek ini: perintah, versi, variabel
+lingkungan, nama tabel dan kolom, serta daftar endpoint. Isinya final.
+
+Proyek: ${planName || '(tanpa nama)'}
+
+Kerjakan HANYA ${task.code}.
+
+## ${task.code} — ${task.title}
+
+${task.description || ''}
+
+Bagian dokumen yang perlu dibaca untuk task ini — tidak perlu membaca yang lain:
+${baca}
+
+File yang disentuh:
+${task.files?.length ? task.files.map((f) => `- ${f}`).join('\n') : '- (belum disebut)'}
+
+Acceptance criteria:
+${task.acceptance?.length ? task.acceptance.map((a) => `- ${a}`).join('\n') : '- (belum disebut)'}
+
+Verifikasi: ${task.verify || '(belum disebut — tanyakan sebelum menyatakan selesai)'}
+
+Aturan:
+- Jangan sentuh task lain.
+- Nama tabel, kolom, dan endpoint di docs/07-lock.md final. Jangan diubah.
+- Jalankan perintah Verifikasi di atas dan tunjukkan keluarannya.
+- Kalau ada yang bertuliskan BELUM DIPUTUSKAN dan task ini membutuhkannya, BERHENTI
+  dan tanyakan. Jangan menebak.
+- Terakhir, satu commit. Lalu tandai selesai dengan: rancang done ${task.code}
+`);
+}
+
+async function cmdPrompt(rest, flags) {
+  const planId = repoPlan(flags);
+  const code = (rest[0] || '').toUpperCase();
+  if (!code) die('Sebutkan kode task-nya, misalnya: rancang prompt T-01');
+
+  const { tasks } = await call('GET', `/api/plan/tasks/list?planId=${planId}`);
+  const task = tasks.find((t) => t.code === code);
+  if (!task) die(`Task ${code} tidak ada di plan ini.`);
+  cetakPrompt(task, readJson(REPO_CFG)?.name);
+}
+
+/**
+ * Task pertama yang siap dikerjakan: masih todo, dan seluruh dependensinya selesai.
+ * Inilah yang menggantikan kebiasaan menyunting "T-01" di prompt pembuka dengan tangan.
+ */
+async function cmdNext(_rest, flags) {
+  const planId = repoPlan(flags);
+  const { tasks } = await call('GET', `/api/plan/tasks/list?planId=${planId}`);
+  const status = new Map(tasks.map((t) => [t.code, t.status]));
+
+  const siap = tasks.filter(
+    (t) => t.status === 'todo' && (t.deps || []).every((d) => status.get(d) === 'done')
+  );
+
+  if (!siap.length) {
+    const sisa = tasks.filter((t) => t.status === 'todo');
+    if (!sisa.length) return console.log(`\n  ${C.green('Semua task selesai.')}\n`);
+    console.log(`\n  ${C.bold('Tidak ada task yang siap dikerjakan.')}`);
+    console.log(`  ${sisa.length} task masih todo, tapi semuanya menunggu task lain:\n`);
+    for (const t of sisa.slice(0, 5)) {
+      const blokir = (t.deps || []).filter((d) => status.get(d) !== 'done');
+      console.log(`    ${t.code} menunggu ${blokir.join(', ') || '(dependensi tidak dikenal)'}`);
+    }
+    console.log('');
+    return;
+  }
+
+  cetakPrompt(siap[0], readJson(REPO_CFG)?.name);
 }
 
 function cmdWhoami() {
@@ -282,6 +373,8 @@ ${C.bold('rancang')} — jembatan antara plan dan repo kamu
 
   ${C.bold('rancang tasks')} [--status todo] [-v]
   ${C.bold('rancang show')}  <T-xx>           tampilkan detail satu task
+  ${C.bold('rancang next')}                   cetak prompt untuk task pertama yang siap
+  ${C.bold('rancang prompt')} <T-xx>          cetak prompt untuk satu task tertentu
   ${C.bold('rancang start')} <T-xx>           tandai sedang dikerjakan
   ${C.bold('rancang done')}  <T-xx>           tandai selesai
   ${C.bold('rancang fail')}  <T-xx> --note "alasannya"
@@ -318,6 +411,12 @@ try {
       break;
     case 'show':
       await cmdShow(args, flags);
+      break;
+    case 'next':
+      await cmdNext(args, flags);
+      break;
+    case 'prompt':
+      await cmdPrompt(args, flags);
       break;
     case 'start':
       await cmdStatus(args, flags, 'doing');

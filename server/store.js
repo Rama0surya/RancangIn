@@ -320,6 +320,8 @@ const rowToTask = (t) => ({
   description: t.description,
   files: parseJson(t.files_json, []),
   deps: parseJson(t.deps_json, []),
+  read: parseJson(t.read_json, []),
+  verify: t.verify || '',
   acceptance: parseJson(t.acceptance_json, []),
   status: t.status,
   note: t.note,
@@ -361,8 +363,8 @@ export function insertTask(planId, t) {
     t.position ?? get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM tasks WHERE plan_id = ?', planId).p;
   run(
     `INSERT INTO tasks (id, plan_id, feature_id, subfeature_id, code, title, description,
-       files_json, deps_json, acceptance_json, status, note, position, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+       files_json, deps_json, read_json, verify, acceptance_json, status, note, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     planId,
     t.featureId || null,
@@ -372,8 +374,11 @@ export function insertTask(planId, t) {
     String(t.description || ''),
     JSON.stringify(t.files || []),
     JSON.stringify(t.deps || []),
+    JSON.stringify(t.read || []),
+    String(t.verify || ''),
     JSON.stringify(t.acceptance || []),
     isTaskStatus(t.status) ? t.status : 'todo',
+    String(t.note || ''),
     pos,
     nowIso(),
     nowIso()
@@ -381,10 +386,41 @@ export function insertTask(planId, t) {
   return taskById(planId, id);
 }
 
+/**
+ * Berapa banyak kemajuan yang akan hilang kalau daftar task ditulis ulang.
+ *
+ * Terukur sebelum penjagaan ini ada: satu klik "Urai task dari dokumen" mengubah
+ * {done: 12, doing: 1} jadi {todo: 50}, dan docs/progress.md — berkas yang benar-benar
+ * mendarat di repo pengguna — kehilangan dua belas centangnya. Diam-diam, sambil
+ * membalas "50 task" seolah tidak terjadi apa-apa.
+ */
+export function progressAtRisk(planId, items) {
+  const keep = new Set(items.map((t) => t.code).filter(Boolean));
+  return tasksOf(planId).filter((t) => t.status !== 'todo' && !keep.has(t.code));
+}
+
+/**
+ * Tulis ulang daftar task dari dokumen.
+ *
+ * Status dan catatan dipertahankan berdasarkan `code` yang cocok: menyusun ulang
+ * dokumen tidak boleh berarti mengulang pekerjaan yang sudah selesai. Task yang
+ * kodenya hilang dari dokumen memang ikut hilang — pemanggil yang memutuskan apakah
+ * itu boleh, lewat progressAtRisk() di atas.
+ */
 export function replaceTasks(planId, items) {
   return tx(() => {
+    const sebelumnya = new Map(tasksOf(planId).map((t) => [t.code, t]));
+
     run('DELETE FROM tasks WHERE plan_id = ?', planId);
-    items.forEach((t, i) => insertTask(planId, { ...t, position: i }));
+    items.forEach((t, i) => {
+      const lama = t.code ? sebelumnya.get(t.code) : null;
+      insertTask(planId, {
+        ...t,
+        position: i,
+        status: lama?.status ?? t.status,
+        note: lama?.note ?? t.note
+      });
+    });
     syncProgressDoc(planId);
     return tasksOf(planId);
   });

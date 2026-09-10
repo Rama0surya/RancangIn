@@ -11,15 +11,34 @@ import { readDoc, readSection } from './documents.js';
 
 /* ------------------------------------------------------- pengurai umum */
 
+// Model kadang menulis heading dalam bahasa Inggris meski prompt-nya berbahasa
+// Indonesia. Tanpa alias, task tetap tersimpan tapi files/deps/acceptance-nya kosong —
+// dan tidak ada yang bersuara. Nol kegagalan teramati sejauh ini; ini murah dan
+// menghilangkan satu titik patah senyap.
+const ALIAS = {
+  Deskripsi: ['Deskripsi', 'Description'],
+  'File yang disentuh': ['File yang disentuh', 'Files', 'Files touched'],
+  'Bergantung pada': ['Bergantung pada', 'Depends on', 'Dependencies'],
+  Baca: ['Baca', 'Read', 'Context'],
+  Verifikasi: ['Verifikasi', 'Verify', 'Verification'],
+  'Acceptance criteria': ['Acceptance criteria', 'Kriteria penerimaan'],
+  Prioritas: ['Prioritas', 'Priority'],
+  'Kemampuan konkret': ['Kemampuan konkret', 'Capabilities']
+};
+
+/** Pola label beserta alias-nya, siap dipakai di dalam regex. */
+const polaLabel = (label) =>
+  (ALIAS[label] || [label]).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+
 /** Ambil nilai satu baris berlabel, misalnya "- **Prioritas:** MUST". */
 function labelValue(block, label) {
-  const re = new RegExp(`^\\s*[-*]?\\s*\\*\\*${label}\\s*:?\\*\\*\\s*:?\\s*(.*)$`, 'im');
+  const re = new RegExp(`^\\s*[-*]?\\s*\\*\\*(?:${polaLabel(label)})\\s*:?\\*\\*\\s*:?\\s*(.*)$`, 'im');
   return (block.match(re)?.[1] || '').trim();
 }
 
 /** Ambil butir-butir di bawah sebuah label sampai label berikutnya. */
 function labelList(block, label) {
-  const re = new RegExp(`^\\s*[-*]?\\s*\\*\\*${label}\\s*:?\\*\\*\\s*:?\\s*(.*)$`, 'im');
+  const re = new RegExp(`^\\s*[-*]?\\s*\\*\\*(?:${polaLabel(label)})\\s*:?\\*\\*\\s*:?\\s*(.*)$`, 'im');
   const m = block.match(re);
   if (!m) return [];
 
@@ -107,6 +126,8 @@ export function parseFeatures(prdMarkdown) {
  *   - **Deskripsi:** ...
  *   - **File yang disentuh:** ...
  *   - **Bergantung pada:** ...
+ *   - **Baca:** ...
+ *   - **Verifikasi:** ...
  *   - **Acceptance criteria:** ...
  */
 export function parseTasks(tasksMarkdown) {
@@ -130,6 +151,12 @@ export function parseTasks(tasksMarkdown) {
       description: labelValue(body, 'Deskripsi') || clean(body.split('\n').find((l) => l.trim()) || ''),
       files: labelList(body, 'File yang disentuh').map(clean),
       deps,
+      // Dua field yang menentukan biaya konteks dan cara membuktikan pekerjaan.
+      // "Baca" menggantikan perintah lama "baca seluruh docs/" — terukur 30 ribu
+      // token per sesi; "Verifikasi" memberi agent satu perintah yang benar-benar
+      // ada, bukan skrip karangan.
+      read: labelList(body, 'Baca').map(clean).filter((v) => v && v !== '—'),
+      verify: clean(labelValue(body, 'Verifikasi')),
       acceptance: labelList(body, 'Acceptance criteria').map(clean)
     });
   }

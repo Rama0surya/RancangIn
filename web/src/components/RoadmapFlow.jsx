@@ -100,9 +100,17 @@ function GroupNode({ data }) {
             key={it.key}
             className="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-[0.72rem] leading-snug"
           >
-            <StatusDot status={it.status} size={5} />
+            {/* Sub-fitur sengaja tidak membawa status — ia label pengelompok, bukan
+                unit kerja. Titiknya hanya muncul untuk task, yang statusnya nyata. */}
+            {it.status && <StatusDot status={it.status} size={5} />}
             {it.code && <span className="font-mono text-[0.62rem] font-semibold text-accent">{it.code}</span>}
             <span className={cx('truncate', it.status === 'done' && 'text-muted line-through')}>{it.label}</span>
+            {/* Terblokir bukan sekadar "belum dikerjakan" — ia belum BOLEH dikerjakan. */}
+            {it.blocked?.length > 0 && (
+              <span className="ml-auto shrink-0 font-mono text-[0.58rem] text-faint" title={`Menunggu ${it.blocked.join(', ')}`}>
+                ⟵ {it.blocked.join(', ')}
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -141,6 +149,14 @@ function groupHeight(count) {
 }
 
 function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks }) {
+  // Task yang belum bisa dikerjakan karena dependensinya belum selesai. Roadmap
+  // mengurutkan fitur berdasarkan prioritas MUST/SHOULD/LATER, dan itu tidak menjawab
+  // pertanyaan yang paling berguna sehari-hari: mana yang sudah boleh dikerjakan
+  // sekarang. Dependensi yang menjawabnya, dan ini pasangan visual `rancang next`.
+  const statusByCode = new Map((tasks || []).map((t) => [t.code, t.status]));
+  const blockedBy = (t) =>
+    t.status === 'todo' ? (t.deps || []).filter((d) => statusByCode.get(d) !== 'done') : [];
+
   const nodes = [];
   const edges = [];
 
@@ -168,10 +184,24 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
     const featureTasks = tasksByFeature.get(f.id) || [];
     const subs = subsByFeature.get(f.id) || [];
 
-    // Sub-fitur lebih informatif kalau ada; kalau belum dipecah, task yang tampil.
-    const items = subs.length
-      ? subs.map((s) => ({ key: s.id, label: s.title, status: s.status === 'accepted' ? 'done' : 'todo' }))
-      : featureTasks.map((t) => ({ key: t.id, code: t.code, label: t.title, status: t.status }));
+    // TASK yang menentukan progress, selalu. Versi sebelumnya mendahulukan sub-fitur
+    // begitu ada — dan sub-fitur tidak punya status yang hidup: ia ditulis sekali saat
+    // dibuat dengan nilai 'draft' dan tidak pernah diubah apa pun, sementara di sini
+    // dibaca sebagai `=== 'accepted' ? done : todo`. Akibatnya terukur: fitur dengan
+    // 11 dari 11 task selesai tetap menampilkan daftar serba "todo", bertentangan
+    // dengan badge di node induknya sendiri yang menghitung task.
+    //
+    // Sub-fitur tetap boleh tampil, tapi sebagai label pengelompok tanpa status —
+    // hanya ketika memang belum ada task sama sekali untuk fitur itu.
+    const items = featureTasks.length
+      ? featureTasks.map((t) => ({
+          key: t.id,
+          code: t.code,
+          label: t.title,
+          status: t.status,
+          blocked: blockedBy(t)
+        }))
+      : subs.map((s) => ({ key: s.id, label: s.title }));
 
     const rowH = Math.max(FEATURE_H, items.length ? groupHeight(items.length) : 0);
 
@@ -195,7 +225,7 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
         id: `g-${f.id}`,
         type: 'group',
         position: { x: COL_GROUP, y: y + (rowH - h) / 2 },
-        data: { kind: subs.length ? 'sub' : 'task', items, onOpen: () => onOpenFeature(f) }
+        data: { kind: featureTasks.length ? 'task' : 'sub', items, onOpen: () => onOpenFeature(f) }
       });
       edges.push({
         id: `e-${f.id}-g`,

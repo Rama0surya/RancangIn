@@ -4,7 +4,8 @@
 // dan MEMBUKA kunci sebuah tahap otomatis membuka kunci semua tahap sesudahnya —
 // karena begitu masukan berubah, hasil di bawahnya tidak bisa dipercaya lagi.
 
-import { STAGES, STAGE_BY_ID, refineInstruction, kickoffPrompt } from './prompts.js';
+import { STAGES, STAGE_BY_ID, refineInstruction, kickoffPrompt, agentsPointer } from './prompts.js';
+import { buildLock } from './lock.js';
 import { streamTier } from '../llm/router.js';
 import {
   readDoc,
@@ -84,6 +85,19 @@ function setStage(planId, stageId, patch) {
   run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), planId);
 }
 
+/**
+ * Temuan audit berlabel [BLOCKER] yang masih tertulis di dokumen audit.
+ *
+ * Sengaja dibaca dari dokumennya, bukan dari tabel terpisah: audit ditulis ulang setiap
+ * kali tahapnya dijalankan, jadi dokumen itu selalu jadi kebenaran terbaru. Membereskan
+ * temuan berarti memperbaiki PRD lalu menjalankan ulang audit — dan kalau benar-benar
+ * beres, labelnya tidak muncul lagi.
+ */
+export function blockerFindings(planId) {
+  const doc = readDoc(planId, 'docs/04-audit.md');
+  return [...String(doc).matchAll(/^#{2,4}\s*\d*\.?\s*\[BLOCKER\]\s*(.+)$/gim)].map((m) => m[1].trim());
+}
+
 /** Kunci atau buka kunci. Membuka kunci merambat ke seluruh tahap sesudahnya. */
 export function setLock(planId, stageId, locked) {
   const stage = STAGE_BY_ID[stageId];
@@ -92,6 +106,22 @@ export function setLock(planId, stageId, locked) {
 
   if (locked) {
     if (states[stageId].status === 'todo') throw new Error('Jalankan tahap ini dulu sebelum dikunci');
+
+    // Gerbang audit. Sebelumnya audit hanya melaporkan: temuannya diteruskan ke tahap
+    // Task lewat ctx.audit, tapi tidak ada satu pun yang menyuruh menyelesaikannya —
+    // jadi kontradiksi yang SUDAH ketahuan mengalir utuh ke daftar task. Pada uji nyata
+    // ada 12 temuan sah dan tidak satu pun tertangani.
+    if (stageId === 'audit') {
+      const sisa = blockerFindings(planId);
+      if (sisa.length) {
+        throw new Error(
+          `Masih ada ${sisa.length} temuan [BLOCKER] yang belum dibereskan. ` +
+            `Perbaiki PRD-nya lewat "Minta perubahan" atau tab Chat, jalankan ulang Audit, ` +
+            `lalu kunci. Temuan pertama: ${sisa[0]}`
+        );
+      }
+    }
+
     setStage(planId, stageId, { status: 'locked' });
     return;
   }
@@ -295,7 +325,12 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     }
 
     if (stageId === 'tasks') writeDoc(plan.id, 'docs/progress.md', buildProgress(clean));
-    if (stageId === 'agentkit') writeDoc(plan.id, 'docs/05-kickoff.md', kickoffPrompt(plan.name));
+    if (stageId === 'agentkit') {
+      writeDoc(plan.id, 'docs/05-kickoff.md', kickoffPrompt(plan.name));
+      // Kontrak agent disusun kode, bukan model — lihat alasannya di lock.js.
+      writeDoc(plan.id, 'docs/07-lock.md', buildLock(plan.id, plan.name));
+      writeDoc(plan.id, 'AGENTS.md', agentsPointer(plan.name));
+    }
 
     setStage(plan.id, stageId, { status: 'draft', model: usedModel });
   });

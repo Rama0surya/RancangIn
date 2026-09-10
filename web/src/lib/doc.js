@@ -39,8 +39,10 @@ export const DOC_LABEL = {
   'docs/04-audit.md': 'Audit',
   'docs/05-kickoff.md': 'Prompt pembuka',
   'docs/06-design.md': 'Prompt desain UI',
+  'docs/07-lock.md': 'Kontrak agent',
   'docs/progress.md': 'Progress',
-  'CLAUDE.md': 'Aturan agent'
+  'CLAUDE.md': 'Aturan agent',
+  'AGENTS.md': 'Aturan agent (lintas alat)'
 };
 
 export const STATUS_LABEL = {

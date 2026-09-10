@@ -56,7 +56,12 @@ export function buffer(res, status, buf, headers = {}) {
 }
 
 export function sendError(res, err) {
-  const status = err instanceof HttpError ? err.status : 500;
+  // Kegagalan penyedia model bukan bug server. 500 menyuruh klien menyerah; 503
+  // mengatakan yang sebenarnya — coba lagi sebentar lagi. Terukur: generate sub-fitur
+  // saat saldo penyedia habis membalas 500, padahal pesannya sendiri sudah berbunyi
+  // "Server sedang sibuk. Coba lagi sebentar lagi."
+  const status =
+    err instanceof HttpError ? err.status : err instanceof ModelError && err.retryable ? 503 : 500;
 
   // Kegagalan model tidak boleh keluar apa adanya: pesannya menyebut saldo, kuota,
   // dan nama penyedia. publicMessage() meneruskan kesalahan lain tanpa diubah,

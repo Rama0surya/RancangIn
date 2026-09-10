@@ -293,6 +293,25 @@ const MIGRATIONS = [
     INSERT OR IGNORE INTO app_settings (key, value, updated_at)
     VALUES ('allow_fallback', '0', datetime('now'));
     `
+  },
+
+  {
+    id: 5,
+    name: 'task-baca-dan-verifikasi',
+    sql: `
+    -- Dua field yang menentukan biaya konteks dan cara membuktikan pekerjaan.
+    --
+    -- read_json: bagian dokumen yang perlu dibaca untuk task INI saja. Menggantikan
+    -- perintah lama "baca seluruh docs/" yang terukur menghabiskan 30 ribu token per
+    -- sesi task — 94% jendela konteks model 32k, sebelum satu baris kode dibaca.
+    --
+    -- verify: satu perintah yang bisa diketik beserta keluaran yang diharapkan,
+    -- diambil dari perintah yang sudah dikunci di tahap Stack. Sebelumnya acceptance
+    -- criteria menuntut bukti berupa keluaran test, tapi tidak ada satu pun dokumen
+    -- yang memutuskan perintah test itu apa.
+    ALTER TABLE tasks ADD COLUMN read_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE tasks ADD COLUMN verify TEXT NOT NULL DEFAULT '';
+    `
   }
 ];
 

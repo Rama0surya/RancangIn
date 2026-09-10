@@ -12,8 +12,10 @@ export const ALLOWED_FILES = [
   'docs/04-audit.md',
   'docs/05-kickoff.md',
   'docs/06-design.md',
+  'docs/07-lock.md',
   'docs/progress.md',
-  'CLAUDE.md'
+  'CLAUDE.md',
+  'AGENTS.md'
 ];
 
 const ALLOWED = new Set(ALLOWED_FILES);

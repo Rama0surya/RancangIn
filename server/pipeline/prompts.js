@@ -92,7 +92,7 @@ ${NO_PREAMBLE}`,
     id: 'stack',
     no: 3,
     title: 'Stack',
-    blurb: 'Dua sampai tiga opsi teknis dengan konsekuensinya, lalu satu rekomendasi.',
+    blurb: 'Opsi teknis dengan konsekuensinya, lalu satu keputusan terkunci: versi, perintah, dan lingkungan.',
     mode: 'doc',
     file: 'docs/01-stack.md',
     tier: 'reasoning',
@@ -102,21 +102,55 @@ ${NO_PREAMBLE}`,
 Tulis dokumen keputusan teknis:
 
 # Keputusan Teknis
-## Opsi
+## Rekomendasi
+Satu opsi, dengan alasan yang menunjuk langsung ke isi brief.
+
+## Keputusan Terkunci
+Bagian inilah yang dibaca coding agent. Tulis sekonkret mungkin — semua yang tidak
+diputuskan di sini akan dikarang sendiri oleh agent saat implementasi.
+
+### Paket dan scaffold
+Package manager yang dipakai, dan perintah persis untuk membuat proyeknya dari nol.
+
+### Perintah
+Tabel dengan kolom Perintah | Untuk apa. Wajib mencakup: menjalankan dev server,
+build, test, lint, migrasi database, dan seed. Tulis perintahnya persis seperti yang
+akan diketik, bukan penjelasan.
+
+### Variabel lingkungan
+Tabel dengan kolom Nama | Wajib | Contoh nilai | Untuk apa. Ini yang akan jadi isi
+.env.example. Kalau tidak ada satu pun, tulis "tidak ada".
+
+### Basis data dan migrasi
+Mekanisme migrasi, pola penamaan berkas migrasi, dan cara menjalankannya.
+
+### Strategi test
+SATU framework unit test dan SATU framework end-to-end, sebut namanya. Dilarang
+menulis "A atau B" — kalau ragu, pilih satu dan beri alasannya dalam satu kalimat.
+Sebutkan juga letak berkas test dan apa yang sengaja TIDAK ditest.
+
+### Yang belum bisa diputuskan
+Untuk tiap hal yang memang belum bisa diputuskan, tulis "BELUM DIPUTUSKAN" beserta
+apa yang dibutuhkan untuk memutuskannya. Jangan mengisi bagian di atas dengan tebakan
+yang terdengar meyakinkan.
+
+## Versi
+Versi mayor tiap library utama, mis. "Next.js 15.1.x". Jangan menulis versi patch yang
+persis — kamu tidak bisa memeriksa registry, dan angka karangan lebih berbahaya daripada
+rentang yang jujur.
+
+## Hal yang sengaja tidak dipakai
+Library atau layanan populer yang sengaja dihindari, beserta alasannya.
+
+## Lampiran: Opsi yang dipertimbangkan
+Sengaja paling akhir: bagian ini untuk manusia yang mengambil keputusan, dan coding
+agent tidak perlu membacanya. Mulai bagian ini dengan satu baris persis:
+"Bagian di bawah ini tidak perlu dibaca coding agent."
 Untuk tiap opsi (2 sampai 3 opsi):
 ### Opsi A — <nama>
 - Komponen: frontend, backend, database, auth, hosting
 - Kenapa cocok dengan constraint di brief
 - Apa yang jadi mahal atau menyakitkan enam bulan lagi
-
-## Rekomendasi
-Satu opsi, dengan alasan yang menunjuk langsung ke isi brief.
-
-## Versi dan struktur folder
-Versi library utama yang dipakai, dan pohon folder proyek yang akan dibuat.
-
-## Hal yang sengaja tidak dipakai
-Library atau layanan populer yang sengaja dihindari, beserta alasannya.
 
 Jangan menulis kode implementasi.
 
@@ -169,7 +203,7 @@ ${NO_PREAMBLE}`,
     id: 'flows',
     no: 5,
     title: 'Alur & Halaman',
-    blurb: 'Tiap fitur MUST dijabarkan langkah demi langkah, lalu daftar halaman diturunkan dari alur.',
+    blurb: 'Tiap fitur MUST dijabarkan langkah demi langkah, lalu daftar halaman dan struktur folder diturunkan dari alur.',
     mode: 'doc',
     file: 'docs/02-prd.md',
     section: 'flows',
@@ -187,12 +221,23 @@ apa yang dilihat kalau berhasil, apa yang dilihat kalau gagal.
 Setelah semua alur, tulis "## Daftar Halaman": tabel dengan kolom
 Halaman | Rute | Siapa yang boleh akses | Muncul di alur mana.
 
-Aturan keras: tidak boleh ada halaman yang tidak dipakai alur mana pun,
-dan tidak boleh ada alur yang menyebut halaman di luar daftar.
+Terakhir, tulis "## Struktur Folder": pohon folder proyek, memakai framework yang sudah
+diputuskan di Keputusan Teknis.
+
+Aturan keras:
+- Tidak boleh ada halaman yang tidak dipakai alur mana pun, dan tidak boleh ada alur
+  yang menyebut halaman di luar daftar.
+- Pohon folder wajib MENGHASILKAN persis rute di Daftar Halaman, tidak kurang tidak
+  lebih. Pada framework berbasis konvensi berkas, pohon folder ITULAH tabel rutenya —
+  kalau keduanya berbeda, yang dibangun coding agent akan berbeda dari yang dirancang.
+  Tulis rutenya sebagai komentar di sebelah tiap berkas halaman supaya bisa dicocokkan.
 
 ${NO_PREAMBLE}`,
+    // Keputusan teknis ikut dikirim sejak pohon folder ditulis di sini: struktur
+    // folder tidak bisa benar tanpa tahu framework-nya, dan dulu ia ditulis di tahap
+    // Stack yang belum tahu halamannya — dua dokumen lalu menyebut rute berbeda.
     first: (ctx) =>
-      `BRIEF:\n"""\n${ctx.brief}\n"""\n\nPRD SEJAUH INI:\n"""\n${ctx.prd}\n"""\n\nTulis bagian Alur Pengguna dan Daftar Halaman.`
+      `BRIEF:\n"""\n${ctx.brief}\n"""\n\nKEPUTUSAN TEKNIS:\n"""\n${ctx.stack}\n"""\n\nPRD SEJAUH INI:\n"""\n${ctx.prd}\n"""\n\nTulis bagian Alur Pengguna, Daftar Halaman, dan Struktur Folder.`
   },
 
   {
@@ -241,12 +286,22 @@ ${NO_PREAMBLE}`,
 
 Tulis bagian kontrak teknis. Mulai dengan heading "## Kontrak Teknis".
 
-1. "### Endpoint" — tabel dengan kolom
+1. "### Amplop Error" — SATU blok kode json berisi bentuk badan error yang dipakai
+   SELURUH endpoint. Tulis sekali di sini, jangan diulang per endpoint. Tanpa ini
+   tiap endpoint akan diberi bentuk error yang berbeda-beda saat diimplementasikan.
+2. "### Konvensi" — penamaan field, paginasi, dan filter. Sekali untuk semua endpoint.
+3. "### Endpoint" — tabel dengan kolom
    Method | Path | Input | Output sukses | Error case.
    Nama field wajib sama persis dengan kolom di Skema Data.
-2. "### Arsitektur" — satu blok kode mermaid bertipe flowchart: apa memanggil apa.
-3. "### Auth dan Peran" — peran yang ada dan apa yang bisa diakses tiap peran.
-4. "### Perilaku Non-fungsional" — untuk tiap poin berikut tulis aturan konkret:
+   Aturan tambahan:
+   - Endpoint yang menerima berkas WAJIB menyebut Content-Type-nya, misalnya
+     "multipart/form-data" atau "base64 di dalam JSON". Tanpa itu implementasinya
+     bercabang dua dan klien tidak cocok dengan server.
+   - DILARANG memakai tipe buram seperti "object" atau "any". Kalau sebuah field
+     berisi objek, sebutkan field-fieldnya. Ini termasuk objek sesi dan token auth.
+4. "### Arsitektur" — satu blok kode mermaid bertipe flowchart: apa memanggil apa.
+5. "### Auth dan Peran" — peran yang ada dan apa yang bisa diakses tiap peran.
+6. "### Perilaku Non-fungsional" — untuk tiap poin berikut tulis aturan konkret:
    penanganan error, empty state, loading state, validasi input, dan batas ukuran unggahan.
 
 ${NO_PREAMBLE}`,
@@ -328,7 +383,22 @@ Tabel markdown dengan kolom Fitur | Halaman | Tabel data | Endpoint.
 Isi sel yang kosong dengan tanda "—" supaya lubangnya kelihatan.
 
 ## Temuan
-Daftar bernomor. Tiap temuan: satu kalimat masalah, lalu satu baris "Dampak:".
+Daftar bernomor. Judul tiap temuan WAJIB diawali label keparahannya dalam kurung siku:
+
+- [BLOCKER] — coding agent akan membangun barang yang salah atau macet kalau ini
+  dibiarkan: kontradiksi antar dokumen, fitur tanpa tabel atau endpoint, nama yang
+  tidak cocok antar bagian.
+- [WARN] — layak diperbaiki tapi tidak menghentikan implementasi.
+
+Contoh judul: "### 1. [BLOCKER] Rute di struktur folder tidak cocok dengan Daftar Halaman"
+
+Disiplin label, ini penting: [BLOCKER] MENGHENTIKAN pekerjaan sampai diperbaiki. Kalau
+setelah kamu jelaskan ternyata hal itu tidak benar-benar menghalangi — misalnya karena
+konvensi framework sudah menanganinya — maka label yang benar [WARN], bukan [BLOCKER].
+DILARANG menulis [BLOCKER] lalu menjelaskan di badannya bahwa itu bukan blocker. Kalau
+kamu ragu apakah sesuatu menghalangi atau tidak, pakai [WARN].
+
+Tiap temuan: satu kalimat masalah, lalu satu baris "Dampak:".
 Periksa minimal enam hal ini:
 1. Fitur yang tidak punya tabel atau endpoint pendukung
 2. Tabel atau kolom yang tidak dipakai fitur mana pun
@@ -336,6 +406,10 @@ Periksa minimal enam hal ini:
 4. Kontradiksi antar bagian PRD
 5. Hal yang melanggar Non-goals di brief
 6. Keputusan yang sebenarnya belum pernah disetujui pengguna (asumsi diam-diam)
+7. Kontradiksi antara KEPUTUSAN TEKNIS dan PRD — terutama rute halaman, struktur
+   folder, nama berkas, dan pustaka yang disebut di satu dokumen tapi tidak di
+   dokumen lain. Pada framework berbasis konvensi berkas, pohon folder adalah tabel
+   rute: kalau ia tidak menghasilkan rute yang sama dengan Daftar Halaman, itu temuan.
 
 ## Kalau tidak ada temuan
 Tulis "Tidak ada temuan pada kategori ini" secara eksplisit per kategori.
@@ -343,8 +417,10 @@ Jangan mengarang temuan supaya kelihatan bekerja, dan jangan menyembunyikan
 temuan supaya kelihatan rapi.
 
 ${NO_PREAMBLE}`,
+    // Dokumen keputusan teknis ikut dikirim: tanpa itu auditor tidak pernah bisa
+    // melihat kontradiksi antara stack dan PRD, dan terukur ia memang melewatkannya.
     first: (ctx) =>
-      `BRIEF:\n"""\n${ctx.brief}\n"""\n\nPRD LENGKAP:\n"""\n${ctx.prd}\n"""\n\nJalankan audit.`
+      `BRIEF:\n"""\n${ctx.brief}\n"""\n\nKEPUTUSAN TEKNIS:\n"""\n${ctx.stack}\n"""\n\nPRD LENGKAP:\n"""\n${ctx.prd}\n"""\n\nJalankan audit.`
   },
 
   {
@@ -366,6 +442,16 @@ Untuk tiap task:
 - **Deskripsi:** 2 sampai 3 kalimat.
 - **File yang disentuh:** daftar path.
 - **Bergantung pada:** ID task lain, atau "—".
+- **Baca:** bagian dokumen yang benar-benar dibutuhkan task INI saja, mis.
+  "docs/02-prd.md §Skema Data (tabel produk), §Kontrak Teknis (POST /api/produk)".
+  Sebut sesempit mungkin. Agent akan membaca persis ini dan tidak lebih — kalau kamu
+  menulis "seluruh PRD", kamu membuang puluhan ribu token pada tiap task.
+  Tulis "—" kalau kontrak di docs/07-lock.md sudah cukup.
+- **Verifikasi:** satu perintah yang bisa diketik, beserta keluaran yang diharapkan,
+  mis. "npm test -- produk.test.ts → 3 test lulus" atau
+  "curl -s -X POST localhost:3000/api/produk -d '{}' → status 400".
+  Perintahnya WAJIB salah satu yang sudah dikunci di Keputusan Terkunci tahap Stack.
+  Jangan mengarang skrip yang belum pernah diputuskan ada.
 - **Acceptance criteria:** 2 sampai 5 poin yang bisa dicek objektif.
   Buruk : "berfungsi dengan baik"
   Baik  : "POST /api/produk dengan body kosong mengembalikan 400 dan daftar field yang gagal validasi"
@@ -375,6 +461,12 @@ Kalau sebuah task menyentuh lebih dari lima file, pecah lagi.
 
 Urutan: setup proyek dan skema database dulu, lalu fitur MUST, lalu polish.
 Beri ID berurutan T-01, T-02, dan seterusnya.
+
+WAJIB: di antara sepuluh task pertama harus ada satu task yang memasang framework test
+beserta skrip di package.json, memakai framework yang sudah disebut di Keputusan
+Terkunci. Alasannya bukan kerapian: setiap task sesudahnya punya acceptance criteria
+yang menuntut bukti berupa keluaran test, dan bukti itu mustahil kalau pemasangannya
+ditunda sampai pekerjaan hampir selesai. Task ini tidak boleh ditaruh di bagian polish.
 
 ${NO_PREAMBLE}`,
     first: (ctx) =>
@@ -395,22 +487,34 @@ ${NO_PREAMBLE}`,
 Tulis file aturan permanen yang dibaca coding agent di setiap sesi.
 
 # Aturan Proyek
+
+Berkas ini HANYA berisi kebiasaan kerja. Perintah, versi, variabel lingkungan, nama
+tabel dan kolom, serta daftar endpoint TIDAK ditulis di sini — semuanya sudah ada di
+\`docs/07-lock.md\` yang disusun otomatis dari dokumen perencanaan. Menuliskannya ulang
+di sini hanya melahirkan dua sumber kebenaran yang bisa berbeda.
+
 ## Sumber kebenaran
-Daftar file dokumen dan apa isinya.
-## Yang tidak boleh diubah tanpa izin
-Nama tabel dan kolom, kontrak endpoint, tech stack.
-## Larangan
-Menambah library baru tanpa bertanya, menambah fitur di luar PRD, mengubah desain
-diam-diam saat menemui kesulitan.
+Tabel dua kolom: Berkas | Isinya. Sebutkan \`docs/07-lock.md\` lebih dulu dan tandai
+sebagai satu-satunya yang wajib dibaca tiap sesi.
+
+## Cara kerja per task
+Kerjakan satu task, buktikan tiap acceptance criteria, satu commit. Jangan menyentuh
+task lain.
+
 ## Konvensi
-Penamaan file, folder, variabel, dan commit message.
-## Perintah
-Cara menjalankan dev server, test, dan lint — ambil dari keputusan teknis.
+Penamaan berkas, folder, variabel, dan pesan commit. Ambil dari struktur folder yang
+sudah diputuskan; jangan mengarang gaya baru.
+
+## Larangan
+Menambah pustaka baru tanpa bertanya, menambah fitur di luar PRD, mengubah nama tabel
+atau kolom, mengubah desain diam-diam saat menemui kesulitan.
+
 ## Saat requirement terasa ambigu
 Berhenti dan bertanya. Jangan menebak.
 
-Ambil seluruh isinya dari dokumen yang sudah ada. Jangan mengarang aturan
-yang tidak berakar di brief, keputusan teknis, atau PRD.
+Ambil seluruh isinya dari dokumen yang sudah ada. Kalau sebuah aturan tidak berakar di
+brief, keputusan teknis, atau PRD, jangan menuliskannya — DILARANG KERAS mengarang
+nama pustaka, nama skrip, atau perintah yang belum pernah diputuskan.
 
 ${NO_PREAMBLE}`,
     first: (ctx) =>
@@ -445,30 +549,59 @@ ${NO_PREAMBLE}`;
 export function kickoffPrompt(projectName) {
   return `# Prompt Pembuka untuk Coding Agent
 
-Salin blok di bawah ini ke sesi baru Claude Code atau Cursor, setelah menyalin
-seluruh isi folder \`docs/\` dan \`CLAUDE.md\` ke root repo kamu.
+Salin blok di bawah ini ke sesi baru coding agent, setelah menyalin folder \`docs/\` dan
+\`CLAUDE.md\` ke root repo — atau jalankan \`rancang pull\` yang melakukannya untukmu.
 
 \`\`\`text
-Baca CLAUDE.md, docs/00-brief.md, docs/01-stack.md, docs/02-prd.md,
-docs/03-tasks.md, dan docs/progress.md. Kalau ada docs/06-design.md, baca juga —
-itu arah UI yang sudah diputuskan, bukan saran.
+Baca docs/07-lock.md. Itu kontrak proyek ini: perintah, versi, variabel lingkungan,
+nama tabel dan kolom, serta daftar endpoint. Isinya final.
 
 Proyek: ${projectName}
 
-Kerjakan HANYA task T-01 dari docs/03-tasks.md.
+Kerjakan HANYA task T-01 dari docs/03-tasks.md. Baca blok task itu saja, lalu baca
+bagian dokumen yang disebut di baris "Baca:" di dalamnya — tidak perlu membaca
+seluruh docs/.
 
 Aturan:
 - Jangan sentuh task lain, jangan kerjakan pekerjaan yang belum diminta.
-- Nama tabel dan kolom di docs/02-prd.md final. Jangan diubah, jangan ditambah.
-- Setelah implementasi, cek sendiri tiap acceptance criteria satu per satu
-  dan tunjukkan buktinya: output test, hasil curl, atau langkah verifikasi manual.
-- Kalau ada acceptance criteria yang tidak bisa dipenuhi tanpa mengubah PRD,
-  BERHENTI dan jelaskan. Jangan mengubah desain diam-diam.
-- Terakhir, centang T-01 di docs/progress.md dan buat satu commit.
+- Nama tabel, kolom, dan endpoint di docs/07-lock.md final. Jangan diubah.
+- Setelah implementasi, jalankan perintah di baris "Verifikasi:" milik task itu dan
+  tunjukkan keluarannya. Lalu cek tiap acceptance criteria satu per satu.
+- Kalau ada yang bertuliskan BELUM DIPUTUSKAN di docs/07-lock.md dan task ini
+  membutuhkannya, BERHENTI dan tanyakan. Jangan menebak.
+- Kalau acceptance criteria tidak bisa dipenuhi tanpa mengubah PRD, BERHENTI dan
+  jelaskan. Jangan mengubah desain diam-diam.
+- Terakhir, buat satu commit. Status task dicatat lewat \`rancang done T-01\`, bukan
+  dengan menyunting docs/progress.md — berkas itu ditulis ulang dari basis data.
 \`\`\`
 
-Untuk task berikutnya, ganti \`T-01\` dan mulai sesi baru dengan konteks bersih.
-Konteks yang bersih tiap iterasi adalah fitur dari alur ini, bukan kekurangannya.
+Untuk task berikutnya, jalankan \`rancang next\` yang mencetak prompt ini otomatis untuk
+task pertama yang dependensinya sudah selesai. Mulai sesi baru dengan konteks bersih —
+konteks bersih tiap iterasi adalah fitur dari alur ini, bukan kekurangannya.
+`;
+}
+
+/**
+ * Penunjuk tipis untuk coding agent yang membaca AGENTS.md, bukan CLAUDE.md.
+ *
+ * Sengaja sependek mungkin: kontraknya ada di docs/07-lock.md, dan menyalinnya ke sini
+ * hanya melahirkan sumber kebenaran kedua yang bisa berbeda.
+ */
+export function agentsPointer(projectName) {
+  return `# ${projectName}
+
+Kontrak proyek ini ada di \`docs/07-lock.md\` — perintah, versi, variabel lingkungan,
+nama tabel dan kolom, serta daftar endpoint. **Baca berkas itu lebih dulu, tiap sesi.**
+Isinya final dan tidak boleh diubah tanpa izin.
+
+Kebiasaan kerja proyek ini ada di \`CLAUDE.md\`.
+
+Cara mengerjakan: satu task dari \`docs/03-tasks.md\` per sesi. Baca blok task itu saja
+beserta bagian dokumen yang disebut di baris "Baca:". Jalankan perintah di baris
+"Verifikasi:" dan tunjukkan keluarannya sebelum menyatakan selesai.
+
+Kalau ada yang bertuliskan BELUM DIPUTUSKAN dan task-mu membutuhkannya: berhenti dan
+tanyakan. Jangan menebak.
 `;
 }
 

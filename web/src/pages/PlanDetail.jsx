@@ -49,6 +49,7 @@ export default function PlanDetail() {
   const [deleting, setDeleting] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [generating, setGenerating] = useState('');
+  const [atRisk, setAtRisk] = useState(null); // task berstatus yang akan hilang kalau diurai ulang
 
   const planQuery = useQuery({
     queryKey: ['plan', planId],
@@ -129,16 +130,39 @@ export default function PlanDetail() {
 
   const lockedStages = Object.values(plan.stages).filter((s) => s.status === 'locked').length;
 
-  async function generate(kind) {
+  /**
+   * Urai fitur atau task dari dokumen.
+   *
+   * Menulis ulang daftar task membuang task yang kodenya tidak ada lagi di dokumen.
+   * Server menolak dengan 409 kalau yang terbuang termasuk pekerjaan yang sudah
+   * dikerjakan atau selesai, dan menyebutkan task mana saja — pertanyaannya diteruskan
+   * ke pengguna di sini, bukan diputuskan diam-diam. Dulu penghapusan itu terjadi tanpa
+   * satu pun peringatan, dan centang di docs/progress.md ikut hilang.
+   */
+  async function generate(kind, { force = false } = {}) {
     setGenerating(kind);
     try {
       const path = kind === 'features' ? '/api/plan/features/generate' : '/api/plan/tasks/generate';
-      const res = await post(path, { planId });
+      const res = await post(path, force ? { planId, force: true } : { planId });
       refreshBoard();
       const n = (res.features || res.tasks || []).length;
       toast.success(`${n} ${kind === 'features' ? 'fitur' : 'task'} diurai dari ${res.source}`);
+
+      // Graf dependensi dirapikan saat disimpan. Yang dibuang dikatakan, bukan
+      // diperbaiki diam-diam — kalau modelnya menulis rujukan yang salah, itu tanda
+      // dokumennya perlu dilihat lagi.
+      if (res.warnings?.length) {
+        toast.warning(`${res.warnings.length} dependensi task dirapikan`, {
+          description: res.warnings.slice(0, 3).join(' '),
+          duration: 10000
+        });
+      }
       if (kind === 'features') setBoardTab('fitur');
     } catch (err) {
+      if (err.status === 409 && err.data?.detail?.atRisk) {
+        setAtRisk({ kind, tasks: err.data.detail.atRisk });
+        return;
+      }
       toast.error(err.message);
     } finally {
       setGenerating('');
@@ -298,6 +322,26 @@ export default function PlanDetail() {
         {view === 'konteks' && <ContextPane planId={planId} />}
         {view === 'chat' && <ChatPane planId={planId} onPatched={refreshBoard} />}
       </div>
+
+      {/* Server sudah menolak dengan 409 dan menyebutkan task mana yang terancam.
+          Keputusannya milik pengguna, bukan milik kode. */}
+      <Confirm
+        open={Boolean(atRisk)}
+        title="Sebagian kemajuan akan hilang"
+        body={
+          atRisk
+            ? `${atRisk.tasks.length} task yang sudah dikerjakan tidak ada lagi kodenya di dokumen dan akan terhapus beserta statusnya: ` +
+              `${atRisk.tasks.map((t) => `${t.code} (${TASK_STATUS_LABEL[t.status] || t.status})`).join(', ')}. Lanjutkan?`
+            : ''
+        }
+        confirmLabel="Urai ulang, hapus statusnya"
+        onConfirm={async () => {
+          const kind = atRisk.kind;
+          setAtRisk(null);
+          await generate(kind, { force: true });
+        }}
+        onClose={() => setAtRisk(null)}
+      />
 
       <Confirm
         open={deleting}
