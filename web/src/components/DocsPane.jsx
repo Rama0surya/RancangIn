@@ -6,6 +6,7 @@ import { get, put } from '../lib/api.js';
 import { DOC_LABEL } from '../lib/doc.js';
 import { bytes, relativeTime } from '../lib/format.js';
 import Markdown from './Markdown.jsx';
+import DocHistory from './DocHistory.jsx';
 import { CopyButton, EmptyState, Spinner, cx } from './ui.jsx';
 
 export default function DocsPane({ plan, initialPath }) {
@@ -106,6 +107,18 @@ export default function DocsPane({ plan, initialPath }) {
             ) : (
               <>
                 <CopyButton text={content} />
+                <DocHistory
+                  planId={plan.id}
+                  path={path}
+                  current={content}
+                  onRestored={async () => {
+                    await Promise.all([
+                      qc.invalidateQueries({ queryKey: ['doc', plan.id] }),
+                      qc.invalidateQueries({ queryKey: ['doc-versions', plan.id] }),
+                      qc.invalidateQueries({ queryKey: ['plan', plan.id] })
+                    ]);
+                  }}
+                />
                 <button
                   type="button"
                   className="btn btn-ghost"

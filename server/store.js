@@ -484,7 +484,7 @@ export const taskEvents = (taskId) =>
 /** progress.md selalu mencerminkan status task terbaru, termasuk yang diubah CLI. */
 export function syncProgressDoc(planId) {
   const rows = all('SELECT code, title, status FROM tasks WHERE plan_id = ? ORDER BY position, code', planId);
-  if (rows.length) writeDoc(planId, 'docs/progress.md', progressFromTasks(rows));
+  if (rows.length) writeDoc(planId, 'docs/progress.md', progressFromTasks(rows), { source: 'progress' });
 }
 
 /* -------------------------------------------------------------- konteks */

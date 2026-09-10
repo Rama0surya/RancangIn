@@ -312,6 +312,44 @@ const MIGRATIONS = [
     ALTER TABLE tasks ADD COLUMN read_json TEXT NOT NULL DEFAULT '[]';
     ALTER TABLE tasks ADD COLUMN verify TEXT NOT NULL DEFAULT '';
     `
+  },
+
+  {
+    id: 6,
+    name: 'riwayat-dokumen',
+    sql: `
+    -- Setiap keadaan dokumen yang pernah tersimpan.
+    --
+    -- Sebelum ini, tabel documents hanya menyimpan keadaan TERAKHIR: menjalankan
+    -- ulang sebuah tahap, satu permintaan revisi lewat chat, atau satu suntingan
+    -- manual menimpa versi sebelumnya tanpa sisa. Kalau hasil barunya lebih buruk,
+    -- tidak ada cara membandingkan apalagi mengembalikan — dan itu kerugian yang
+    -- tidak terlihat sampai terjadi. Toolkit sejenis mendapat ini gratis dari git;
+    -- Rancang menyimpan dokumennya di basis data, jadi harus disediakan sendiri.
+    --
+    -- Isi disimpan utuh per versi, bukan sebagai selisih. Dokumen di sini paling
+    -- besar puluhan kilobita, dan menyimpan utuh membuat setiap baris bisa dibaca
+    -- serta dipulihkan sendiri tanpa menyusun ulang rantai selisih.
+    --
+    -- source: 'stage:<id>' | 'chat' | 'manual' | 'progress' | 'restore'
+    CREATE TABLE document_versions (
+      id         TEXT PRIMARY KEY,
+      plan_id    TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+      path       TEXT NOT NULL,
+      content    TEXT NOT NULL,
+      source     TEXT NOT NULL DEFAULT '',
+      model      TEXT NOT NULL DEFAULT '',
+      bytes      INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_docver ON document_versions(plan_id, path, created_at DESC);
+
+    -- Dokumen yang sudah ada sebelum migrasi ini dicatat sebagai versi pertamanya,
+    -- supaya riwayatnya tidak mulai dari kekosongan dan diff pertama punya pembanding.
+    INSERT INTO document_versions (id, plan_id, path, content, source, model, bytes, created_at)
+    SELECT lower(hex(randomblob(7))), plan_id, path, content, 'awal', '', length(content), updated_at
+    FROM documents WHERE trim(content) <> '';
+    `
   }
 ];
 

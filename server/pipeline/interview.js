@@ -323,7 +323,18 @@ export async function generateQuestions({ plan, round = 1, ctx, extra = '', sign
     // Bahan dari tab Konteks ikut dibaca supaya pertanyaannya tidak mengulang hal
     // yang sudah kamu jelaskan di sana.
     messages: [{ role: 'user', content: extra ? `${body}\n\n${extra}` : body }],
-    maxTokens: 3000,
+    // BATAS, bukan tagihan: model tetap hanya menagih token yang benar-benar
+    // dihasilkan. Angkanya dinaikkan karena ds/deepseek-v4-flash — model bawaan
+    // sekarang — adalah model reasoning, dan pada API ini token BERPIKIR ikut
+    // dihitung ke dalam batas yang sama dengan jawabannya.
+    //
+    // Terukur langsung pada prompt interogasi asli:
+    //   batas  3.000 -> berpikir 2.348, JSON terpotong di tengah, tahap GAGAL
+    //   batas  6.000 -> berpikir 2.793, JSON utuh
+    //   batas 10.000 -> berpikir 2.903, JSON utuh
+    // Porsi berpikirnya sendiri berayun 2.348-3.472 tergantung rumitnya prompt,
+    // jadi angka di bawah menyediakan ruang untuk ayunan itu ditambah jawabannya.
+    maxTokens: 10000,
     signal,
     purpose: `interview:round-${round}`,
     planId: plan.id,

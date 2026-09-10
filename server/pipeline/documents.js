@@ -1,7 +1,7 @@
 // Dokumen milik sebuah plan: disimpan di tabel `documents`, diekspor jadi file
 // saat diunduh. Isi folder ini persis yang disalin pengguna ke root repo mereka.
 
-import { all, get, run, nowIso } from '../db.js';
+import { all, get, run, tx, newId, nowIso } from '../db.js';
 import { interviewTranscript } from './interview.js';
 
 export const ALLOWED_FILES = [
@@ -27,16 +27,122 @@ export function readDoc(planId, path) {
   return get('SELECT content FROM documents WHERE plan_id = ? AND path = ?', planId, path)?.content ?? '';
 }
 
-export function writeDoc(planId, path, content) {
+// Berapa versi yang disimpan per dokumen sebelum yang terlama dibuang.
+// Cukup untuk menelusuri satu sesi kerja penuh; di atas itu nilainya kecil
+// sementara ukurannya bertambah linear terhadap jumlah plan dikali jumlah berkas.
+const MAX_VERSI = 30;
+
+/**
+ * Simpan dokumen, sekaligus catat keadaan barunya sebagai satu versi.
+ *
+ * `meta.source` menjawab "apa yang mengubah ini" — nama tahap, chat PRD, suntingan
+ * manual, atau pemulihan. Tanpa itu riwayatnya cuma deretan waktu tanpa arti, dan
+ * pertanyaan sebenarnya yang mau dijawab riwayat adalah "kenapa berubah", bukan
+ * "kapan berubah".
+ *
+ * Penulisan yang isinya SAMA PERSIS dengan yang tersimpan tidak menghasilkan versi
+ * baru. Ini bukan penghematan belaka: progress.md ditulis ulang setiap kali status
+ * task disentuh, dan tanpa penjagaan ini riwayatnya penuh baris yang tidak
+ * menunjukkan perubahan apa pun sehingga yang benar-benar berubah jadi tenggelam.
+ */
+export function writeDoc(planId, path, content, meta = {}) {
   if (!ALLOWED.has(path)) throw new Error(`File tidak dikenal: ${path}`);
+  const isi = String(content ?? '');
+
+  return tx(() => {
+    const sebelum = get('SELECT content FROM documents WHERE plan_id = ? AND path = ?', planId, path)?.content;
+    if (sebelum === isi) return false;
+
+    run(
+      `INSERT INTO documents (plan_id, path, content, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(plan_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+      planId,
+      path,
+      isi,
+      nowIso()
+    );
+
+    // Dokumen yang dikosongkan tidak dicatat: yang menarik dari riwayat adalah isi,
+    // dan baris kosong hanya menambah derau di daftar.
+    if (isi.trim()) {
+      run(
+        `INSERT INTO document_versions (id, plan_id, path, content, source, model, bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        newId(),
+        planId,
+        path,
+        isi,
+        String(meta.source || '').slice(0, 60),
+        String(meta.model || '').slice(0, 80),
+        Buffer.byteLength(isi, 'utf8'),
+        nowIso()
+      );
+      prunePlanVersions(planId, path);
+    }
+    return true;
+  });
+}
+
+/** Buang versi terlama supaya satu dokumen tidak tumbuh tanpa batas. */
+function prunePlanVersions(planId, path) {
   run(
-    `INSERT INTO documents (plan_id, path, content, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(plan_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+    `DELETE FROM document_versions
+      WHERE plan_id = ? AND path = ? AND id NOT IN (
+        SELECT id FROM document_versions
+         WHERE plan_id = ? AND path = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?
+      )`,
     planId,
     path,
-    String(content ?? ''),
-    nowIso()
+    planId,
+    path,
+    MAX_VERSI
   );
+}
+
+/** Daftar versi sebuah dokumen, terbaru dulu. Tanpa isi — daftarnya bisa panjang. */
+export function listVersions(planId, path) {
+  if (!ALLOWED.has(path)) throw new Error(`File tidak dikenal: ${path}`);
+  return all(
+    `SELECT id, source, model, bytes, created_at FROM document_versions
+      WHERE plan_id = ? AND path = ? ORDER BY created_at DESC, rowid DESC`,
+    planId,
+    path
+  ).map((r) => ({ id: r.id, source: r.source, model: r.model, bytes: r.bytes, createdAt: r.created_at }));
+}
+
+/** Satu versi beserta isinya. null kalau bukan milik plan ini. */
+export function readVersion(planId, versionId) {
+  const row = get(
+    'SELECT id, path, content, source, model, bytes, created_at FROM document_versions WHERE id = ? AND plan_id = ?',
+    versionId,
+    planId
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    path: row.path,
+    content: row.content,
+    source: row.source,
+    model: row.model,
+    bytes: row.bytes,
+    createdAt: row.created_at
+  };
+}
+
+/**
+ * Kembalikan dokumen ke isi sebuah versi.
+ *
+ * Tidak menghapus apa pun: keadaan sekarang sudah tercatat sebagai versi
+ * tersendiri saat ia ditulis, dan pemulihan ini menambah versi baru lagi. Jadi
+ * memulihkan versi yang salah pun masih bisa dibatalkan dengan memulihkan lagi.
+ */
+export function restoreVersion(planId, versionId) {
+  const versi = readVersion(planId, versionId);
+  if (!versi) return null;
+  writeDoc(planId, versi.path, versi.content, { source: 'restore', model: versi.model });
+  return versi;
 }
 
 export function listDocs(planId) {

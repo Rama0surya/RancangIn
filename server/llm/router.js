@@ -413,6 +413,23 @@ export async function* streamTier({
 
   let lastError = null;
 
+  // Model reasoning kadang menghabiskan SELURUH anggaran token untuk berpikir dan
+  // tidak menyisakan apa pun untuk jawabannya. Terukur langsung pada prompt tahap
+  // Audit yang sama persis, dijalankan berulang: porsi berpikir ds/deepseek-v4-flash
+  // berayun antara 13.181 dan 25.073 token — pada satu percobaan ia memakan seluruh
+  // 24.000 dan mengembalikan isi kosong, sementara percobaan lain dengan prompt
+  // identik berhasil.
+  //
+  // Jadi kekosongan itu UNDIAN, bukan sifat tetap model maupun promptnya, dan
+  // memindahkannya ke model cadangan adalah jawaban yang salah — apalagi di mode
+  // strict, yang memang tidak punya cadangan. Yang benar adalah mencoba model yang
+  // sama sekali lagi. Ini tidak melanggar strict: modelnya tetap yang dipilih.
+  //
+  // Hanya untuk kode 'empty'. Kuota habis, kunci ditolak, atau body ditolak tidak
+  // akan berubah hasilnya kalau diulang — mengulangnya cuma membuang waktu pemakai.
+  const SEKALI_LAGI = 1;
+  let ulangKosong = 0;
+
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     let emitted = 0;
@@ -450,8 +467,19 @@ export async function* streamTier({
         throw err;
       }
 
-      markFail(model, err);
       logUsage({ userId, planId, tier, model, purpose, usage: null, ok: false });
+
+      if (err.code === 'empty' && ulangKosong < SEKALI_LAGI) {
+        ulangKosong++;
+        // Sengaja TIDAK memanggil markFail: model ini tidak sedang bermasalah, dan
+        // mendinginkannya justru membuat percobaan ulang di bawah ikut terhalang.
+        console.warn(`[llm] ${model} mengembalikan jawaban kosong — dicoba sekali lagi dengan model yang sama`);
+        if (emitted > 0) yield { type: 'restart', model };
+        i--; // ulangi indeks yang sama
+        continue;
+      }
+
+      markFail(model, err);
 
       const next = candidates[i + 1];
       if (!next) break;

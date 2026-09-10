@@ -12,6 +12,7 @@ import { resolveChain, normalizePrefs } from '../server/llm/chain.js';
 import { normalizeGraph, readyTasks } from '../server/pipeline/graph.js';
 import { pickClientIp, pickSecure } from '../server/lib/net.js';
 import { modelState } from '../web/src/components/model-health.js';
+import { diffLines, ringkas } from '../web/src/lib/diff.js';
 
 let pass = 0;
 let fail = 0;
@@ -606,6 +607,104 @@ await check('label tidak pernah kosong', () =>
   [{}, { inCatalog: true }, { oks: 3, fails: 3 }, { cooling: true, coolingSeconds: 5 }].every(
     (e) => typeof label(e) === 'string' && label(e).length > 3
   ) || 'ada label kosong');
+
+/* ------------------------------------------------------- lib/diff.js */
+
+// Diff inilah yang dipakai orang untuk memutuskan apakah sebuah revisi model
+// layak dipulihkan atau tidak. Kalau ia salah menandai baris, keputusannya ikut
+// salah — dan dokumen yang benar bisa tertimpa yang buruk.
+
+head('pembanding versi dokumen');
+
+const L = (...baris) => baris.join('\n');
+const jenis = (d) => d.rows.map((r) => r.type).join(',');
+const teks = (d, t) => d.rows.filter((r) => r.type === t).map((r) => r.text).join('|');
+
+await check('teks identik tidak menghasilkan perubahan', () => {
+  const d = diffLines(L('a', 'b', 'c'), L('a', 'b', 'c'));
+  return d.added === 0 && d.removed === 0 && jenis(d) === 'same,same,same' ? true : jenis(d);
+});
+
+await check('satu baris disisipkan di tengah', () => {
+  const d = diffLines(L('a', 'c'), L('a', 'b', 'c'));
+  return d.added === 1 && d.removed === 0 && teks(d, 'add') === 'b' ? true : JSON.stringify(d.rows);
+});
+
+await check('satu baris dihapus', () => {
+  const d = diffLines(L('a', 'b', 'c'), L('a', 'c'));
+  return d.added === 0 && d.removed === 1 && teks(d, 'del') === 'b' ? true : JSON.stringify(d.rows);
+});
+
+await check('baris diubah tercatat sebagai hapus lalu tambah', () => {
+  const d = diffLines(L('a', 'lama', 'c'), L('a', 'baru', 'c'));
+  return d.added === 1 && d.removed === 1 && teks(d, 'del') === 'lama' && teks(d, 'add') === 'baru'
+    ? true
+    : JSON.stringify(d.rows);
+});
+
+await check('dokumen kosong jadi berisi', () => {
+  const d = diffLines('', L('a', 'b'));
+  return d.removed === 0 && d.added >= 2 ? true : JSON.stringify(d.rows);
+});
+
+await check('nomor baris menunjuk posisi yang benar', () => {
+  const d = diffLines(L('a', 'b', 'c'), L('a', 'X', 'c'));
+  const del = d.rows.find((r) => r.type === 'del');
+  const add = d.rows.find((r) => r.type === 'add');
+  return del.aNo === 2 && add.bNo === 2 ? true : `del.aNo=${del.aNo} add.bNo=${add.bNo}`;
+});
+
+// Ini bentuk perubahan yang paling sering terjadi: satu bagian PRD ditulis ulang
+// sementara sisanya utuh. Kalau awalan/akhiran tidak dipotong, seluruh dokumen
+// tampak berubah dan diff-nya tidak berguna.
+await check('perubahan kecil di dokumen besar tetap kecil', () => {
+  const dasar = Array.from({ length: 400 }, (_, i) => 'baris ' + i);
+  const ubah = [...dasar];
+  ubah[200] = 'baris 200 (direvisi)';
+  const d = diffLines(dasar.join('\n'), ubah.join('\n'));
+  return d.added === 1 && d.removed === 1 ? true : `added=${d.added} removed=${d.removed}`;
+});
+
+await check('penambahan di akhir tidak menggeser baris sebelumnya', () => {
+  const d = diffLines(L('a', 'b'), L('a', 'b', 'c'));
+  return jenis(d) === 'same,same,add' ? true : jenis(d);
+});
+
+await check('dokumen besar tetap dibandingkan tepat', () => {
+  const a = Array.from({ length: 900 }, (_, i) => 'x' + i).join('\n');
+  const b = Array.from({ length: 900 }, (_, i) => (i === 10 ? 'diubah' : 'x' + i)).join('\n');
+  const d = diffLines(a, b);
+  return d.exact === true && d.added === 1 ? true : `exact=${d.exact} added=${d.added}`;
+});
+
+// Di atas ambang, hasilnya harus tetap benar meski tidak dipetakan baris per baris.
+await check('daerah sangat besar jatuh ke diff kasar, bukan menggantung', () => {
+  const a = Array.from({ length: 1400 }, (_, i) => 'a' + i).join('\n');
+  const b = Array.from({ length: 1400 }, (_, i) => 'b' + i).join('\n');
+  const d = diffLines(a, b);
+  return d.exact === false && d.removed === 1400 && d.added === 1400 ? true : `exact=${d.exact} ${d.removed}/${d.added}`;
+});
+
+head('peringkasan diff');
+
+await check('blok sama yang panjang diciutkan', () => {
+  const dasar = Array.from({ length: 100 }, (_, i) => 'b' + i);
+  const ubah = [...dasar];
+  ubah[50] = 'diubah';
+  const r = ringkas(diffLines(dasar.join('\n'), ubah.join('\n')).rows);
+  const adaSkip = r.some((x) => x.type === 'skip');
+  return adaSkip && r.length < 25 ? true : `panjang=${r.length} skip=${adaSkip}`;
+});
+
+await check('blok sama yang pendek dibiarkan utuh', () => {
+  const r = ringkas(diffLines(L('a', 'b', 'X'), L('a', 'b', 'Y')).rows);
+  return r.every((x) => x.type !== 'skip') ? true : JSON.stringify(r);
+});
+
+await check('semua baris berubah tidak menghasilkan penciutan', () => {
+  const r = ringkas(diffLines(L('a', 'b'), L('c', 'd')).rows);
+  return r.every((x) => x.type !== 'skip') ? true : JSON.stringify(r);
+});
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

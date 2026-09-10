@@ -274,7 +274,9 @@ Pecah fitur itu jadi sub-fitur.`;
     tier: 'fast',
     system,
     messages: [{ role: 'user', content: user }],
-    maxTokens: 2000,
+    // Batas, bukan tagihan — lihat keterangan panjang di pipeline/interview.js.
+    // Model reasoning memakai anggaran ini untuk berpikir DULU sebelum menulis.
+    maxTokens: 8000,
     signal,
     purpose: 'decompose:subfeatures',
     planId: plan.id,
@@ -340,7 +342,8 @@ Pecah fitur itu jadi task.`;
     tier: 'fast',
     system,
     messages: [{ role: 'user', content: user }],
-    maxTokens: 4000,
+    // Batas, bukan tagihan — lihat keterangan panjang di pipeline/interview.js.
+    maxTokens: 12000,
     signal,
     purpose: 'decompose:tasks',
     planId: plan.id,

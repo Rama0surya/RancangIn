@@ -315,21 +315,27 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   const clean = unwrapFence(text);
   if (!clean) throw new Error('Model mengembalikan jawaban kosong. Coba jalankan ulang tahap ini.');
 
+  // Dicatat di riwayat tiap dokumen: tahap mana yang menulisnya, dan model mana
+  // yang dipakai. Itulah yang membuat pertanyaan "kenapa dokumen ini berubah"
+  // bisa dijawab, bukan sekadar "kapan".
+  const jejak = { source: `stage:${stageId}`, model: usedModel };
+
   tx(() => {
     if (stage.mode === 'chat') {
       addMessage(plan.id, 'interrogate', 'assistant', clean);
     } else if (stage.section) {
-      writeDoc(plan.id, stage.file, upsertSection(readDoc(plan.id, stage.file), stage.section, clean));
+      writeDoc(plan.id, stage.file, upsertSection(readDoc(plan.id, stage.file), stage.section, clean), jejak);
     } else {
-      writeDoc(plan.id, stage.file, clean + '\n');
+      writeDoc(plan.id, stage.file, clean + '\n', jejak);
     }
 
-    if (stageId === 'tasks') writeDoc(plan.id, 'docs/progress.md', buildProgress(clean));
+    if (stageId === 'tasks') writeDoc(plan.id, 'docs/progress.md', buildProgress(clean), jejak);
     if (stageId === 'agentkit') {
-      writeDoc(plan.id, 'docs/05-kickoff.md', kickoffPrompt(plan.name));
+      writeDoc(plan.id, 'docs/05-kickoff.md', kickoffPrompt(plan.name), jejak);
       // Kontrak agent disusun kode, bukan model — lihat alasannya di lock.js.
-      writeDoc(plan.id, 'docs/07-lock.md', buildLock(plan.id, plan.name));
-      writeDoc(plan.id, 'AGENTS.md', agentsPointer(plan.name));
+      // Model sengaja dikosongkan di jejak keduanya: tidak ada model yang menulis ini.
+      writeDoc(plan.id, 'docs/07-lock.md', buildLock(plan.id, plan.name), { source: jejak.source });
+      writeDoc(plan.id, 'AGENTS.md', agentsPointer(plan.name), { source: jejak.source });
     }
 
     setStage(plan.id, stageId, { status: 'draft', model: usedModel });

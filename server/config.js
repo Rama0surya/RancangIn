@@ -133,7 +133,17 @@ export const CFG = {
     fast: chain('MODEL_FAST', DEFAULT_CHAINS.fast)
   },
 
-  maxTokens: int('MAX_TOKENS', 12000),
+  // Batas panjang jawaban per panggilan — BATAS, bukan tagihan.
+  //
+  // 16.000, bukan 12.000: model reasoning seperti ds/deepseek-v4-flash menghitung
+  // token BERPIKIR ke dalam batas yang sama dengan jawabannya, dan porsi berpikir
+  // itu terukur 2.348-3.472 token. Dengan batas lama, dokumen panjang seperti tahap
+  // Task kehilangan seperempat ruangnya sebelum satu kalimat ditulis.
+  // Pada tahap Audit — prompt terbesar di pipeline, 77 ribu karakter — porsi
+  // berpikirnya terukur 13.181 sampai 25.073 token untuk prompt yang sama persis.
+  // 32.000 memberi ruang untuk ujung atas ayunan itu ditambah dokumennya. Router
+  // mencoba sekali lagi kalau toh masih kosong; lihat streamTier di llm/router.js.
+  maxTokens: int('MAX_TOKENS', 32000),
   temperature: Number(str('TEMPERATURE', '0.3')),
   requestTimeoutMs: int('LLM_TIMEOUT_MS', 300000),
   catalogRefreshMs: int('MODEL_CATALOG_REFRESH_MS', 600000),

@@ -24,7 +24,16 @@ import {
 import { STAGE_META, STAGE_BY_ID, setLock, stageStates, chatHistory } from '../pipeline/stages.js';
 import { startJob, stopJob, getJob, snapshotOf, publicJob, runningJobFor } from '../pipeline/jobs.js';
 import { subscribe } from '../lib/bus.js';
-import { readDoc, writeDoc, isAllowedFile, listDocs, ALLOWED_FILES } from '../pipeline/documents.js';
+import {
+  readDoc,
+  writeDoc,
+  isAllowedFile,
+  listDocs,
+  listVersions,
+  readVersion,
+  restoreVersion,
+  ALLOWED_FILES
+} from '../pipeline/documents.js';
 import { normalizePrefs } from '../llm/router.js';
 import { run, nowIso } from '../db.js';
 
@@ -230,9 +239,44 @@ export function register(router) {
     const plan = planFor(user, params.id);
     const { path, content } = await readJson(req);
     if (!isAllowedFile(path)) throw badRequest('File tidak dikenal');
-    writeDoc(plan.id, path, String(content ?? ''));
+    writeDoc(plan.id, path, String(content ?? ''), { source: 'manual' });
     run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
     json(res, 200, { ok: true, docs: listDocs(plan.id) });
+  });
+
+  /* ------------------------------------------------- riwayat dokumen */
+
+  router.get('/api/plans/:id/doc/versions', (req, res, { params, url }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const path = url.searchParams.get('path') || '';
+    if (!isAllowedFile(path)) throw badRequest('File tidak dikenal');
+    json(res, 200, { path, versions: listVersions(plan.id, path) });
+  });
+
+  router.get('/api/plans/:id/doc/versions/:versionId', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const versi = readVersion(plan.id, params.versionId);
+    if (!versi) throw notFound('Versi tidak ditemukan');
+    json(res, 200, { version: versi });
+  });
+
+  /**
+   * Kembalikan dokumen ke isi sebuah versi.
+   *
+   * Tidak menghapus apa pun — keadaan sekarang sudah jadi versi tersendiri saat ia
+   * ditulis, dan pemulihan ini menambah versi baru lagi. Jadi memulihkan versi yang
+   * keliru pun masih bisa dibatalkan dengan memulihkan sekali lagi.
+   */
+  router.post('/api/plans/:id/doc/restore', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+    const { versionId } = await readJson(req);
+    const versi = restoreVersion(plan.id, versionId);
+    if (!versi) throw notFound('Versi tidak ditemukan');
+    run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
+    json(res, 200, { ok: true, path: versi.path, docs: listDocs(plan.id) });
   });
 
   router.get('/api/plans/:id/export', (req, res, { params }) => {

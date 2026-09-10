@@ -305,6 +305,75 @@ if (planId) {
   await biasa('DELETE', `/api/plans/${planId}`);
 }
 
+/* -------------------------------------------------------- riwayat dokumen */
+
+head('riwayat dan pemulihan dokumen');
+
+// Blok ini memakai plan dan pengguna sendiri: plan uji di bagian sebelumnya sudah
+// dihapus, dan riwayat dokumen tidak boleh bergantung pada urutan pemeriksaan.
+const docPlan = await biasa('POST', '/api/plans', {
+  name: `Riwayat dokumen ${stamp}`,
+  idea: 'Plan untuk memeriksa riwayat dokumen. Tahapnya tidak pernah dijalankan.',
+  interviewMode: 'esai'
+});
+const docPlanId = docPlan.data?.plan?.id;
+
+const orangLain2 = session();
+await orangLain2('POST', '/api/auth/signup', {
+  email: `apicheck-doc-${stamp}@uji.test`,
+  password: PW,
+  name: 'Orang lain',
+  invite: process.env.SIGNUP_INVITE_CODE || undefined
+});
+
+if (!docPlanId) {
+  bad(`plan untuk uji riwayat gagal dibuat — ${JSON.stringify(docPlan.data).slice(0, 120)}`);
+} else {
+  const planId = docPlanId;
+  const DOK = 'docs/00-brief.md';
+  const V1 = '# Brief\n\nBaris pertama.\nBaris kedua.';
+  const V2 = '# Brief\n\nBaris pertama.\nBaris kedua DIUBAH.\nBaris ketiga baru.';
+
+  await biasa('PUT', `/api/plans/${planId}/doc`, { path: DOK, content: V1 });
+  await biasa('PUT', `/api/plans/${planId}/doc`, { path: DOK, content: V2 });
+
+  const daftar = await biasa('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
+  check('daftar versi terbaca', daftar.status === 200, JSON.stringify(daftar.data).slice(0, 140));
+  const versi = daftar.data?.versions || [];
+  check('dua penulisan menghasilkan dua versi', versi.length === 2, `dapat ${versi.length}`);
+  check('versi terbaru di urutan pertama', versi[0]?.bytes > versi[1]?.bytes, JSON.stringify(versi.map((v) => v.bytes)));
+  check('penyebab perubahan ikut tercatat', versi[0]?.source === 'manual', `dapat ${versi[0]?.source}`);
+
+  // Tanpa penjagaan ini, progress.md yang ditulis ulang tiap status task berubah
+  // akan memenuhi riwayat dengan baris yang tidak menunjukkan perubahan apa pun.
+  await biasa('PUT', `/api/plans/${planId}/doc`, { path: DOK, content: V2 });
+  const lagi = await biasa('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
+  check('menulis isi yang sama tidak menambah versi', (lagi.data?.versions || []).length === 2, `dapat ${(lagi.data?.versions || []).length}`);
+
+  const satu = await biasa('GET', `/api/plans/${planId}/doc/versions/${versi[1].id}`);
+  check('isi satu versi terbaca utuh', satu.data?.version?.content === V1, JSON.stringify(satu.data?.version?.content));
+
+  const pulih = await biasa('POST', `/api/plans/${planId}/doc/restore`, { versionId: versi[1].id });
+  check('pemulihan berhasil', pulih.status === 200, JSON.stringify(pulih.data).slice(0, 140));
+
+  const sekarang = await biasa('GET', `/api/plans/${planId}/doc?path=${encodeURIComponent(DOK)}`);
+  check('dokumen benar-benar kembali ke isi lama', sekarang.data?.content === V1, JSON.stringify(sekarang.data?.content));
+
+  // Yang membuat pemulihan aman: keadaan sebelum dipulihkan tetap ada.
+  const sesudahPulih = await biasa('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
+  const vs = sesudahPulih.data?.versions || [];
+  check('pemulihan menambah versi, bukan menghapus', vs.length === 3, `dapat ${vs.length}`);
+  check('versi yang ditimpa masih bisa diambil kembali', vs.some((v) => v.bytes === versi[0].bytes));
+
+  const versiBuruk = await biasa('GET', `/api/plans/${planId}/doc/versions?path=../../etc/passwd`);
+  check('path di luar daftar izin ditolak', versiBuruk.status === 400, `status ${versiBuruk.status}`);
+
+  const curiVersi = await orangLain2('GET', `/api/plans/${planId}/doc/versions?path=${encodeURIComponent(DOK)}`);
+  check('riwayat plan orang lain tidak terbaca', curiVersi.status === 403 || curiVersi.status === 404, `status ${curiVersi.status}`);
+
+  await biasa('DELETE', `/api/plans/${planId}`);
+}
+
 /* ------------------------------------------------------------ kembalikan */
 
 if (adaAdmin) {

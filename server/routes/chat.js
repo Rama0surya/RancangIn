@@ -227,7 +227,7 @@ function applyPatches(planId, raw) {
     applied.push(section);
   }
 
-  if (applied.length) writeDoc(planId, 'docs/02-prd.md', doc);
+  if (applied.length) writeDoc(planId, 'docs/02-prd.md', doc, { source: 'chat' });
 
   const visible = raw.replace(PATCH_RE, '').replace(/:::prd-patch[\s\S]*$/, '').trim();
   return { visible, applied };
