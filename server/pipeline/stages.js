@@ -4,7 +4,15 @@
 // dan MEMBUKA kunci sebuah tahap otomatis membuka kunci semua tahap sesudahnya —
 // karena begitu masukan berubah, hasil di bawahnya tidak bisa dipercaya lagi.
 
-import { STAGES, STAGE_BY_ID, refineInstruction, kickoffPrompt, agentsPointer } from './prompts.js';
+import {
+  STAGES,
+  STAGE_BY_ID,
+  refineInstruction,
+  kickoffPrompt,
+  agentsPointer,
+  principlesBlock
+} from './prompts.js';
+import { laporanEars } from './ears.js';
 import { buildLock } from './lock.js';
 import { streamTier } from '../llm/router.js';
 import {
@@ -245,12 +253,22 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   const ctx = buildCtx(plan);
   const extra = contextBlock(plan.id);
 
+  // Prinsip workspace mengikat SEMUA tahap, termasuk interogasi. Dirakit sekali di
+  // sini supaya tidak ada cabang penyusunan pesan di bawah yang bisa melewatkannya.
+  const prinsip = principlesBlock(ctx.principles);
+
   // Interogasi mode form punya jalur sendiri: keluarannya JSON terstruktur yang
   // langsung jadi baris pertanyaan, bukan dokumen markdown, jadi tidak lewat pipa
   // streaming teks di bawah.
   if (stageId === 'interrogate' && plan.interview_mode === 'form') {
-    return runInterview({ plan, mode, emit, signal, userId, ctx, extra });
+    return runInterview({ plan, mode, emit, signal, userId, ctx, extra: joinBlok(prinsip, extra) });
   }
+
+  // Tahap Audit menerima daftar butir yang belum berbentuk EARS sudah jadi. Dihitung
+  // KODE, bukan diserahkan ke model: mendeteksi bentuk kalimat adalah pekerjaan yang
+  // punya jawaban pasti, dan model yang diminta "cari yang belum berbentuk EARS"
+  // akan melewatkan sebagian sekaligus mengarang sebagian.
+  const ears = stageId === 'audit' ? laporanEars(ctx.prd) : '';
 
   let messages;
 
@@ -260,7 +278,7 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
       addMessage(plan.id, 'interrogate', 'user', message.trim());
     } else {
       clearChannel(plan.id, 'interrogate');
-      addMessage(plan.id, 'interrogate', 'user', withExtra(stage.first(ctx), extra));
+      addMessage(plan.id, 'interrogate', 'user', joinBlok(prinsip, stage.first(ctx), extra));
     }
     messages = chatHistory(plan.id, 'interrogate').map(({ role, content }) => ({ role, content }));
   } else if (mode === 'refine') {
@@ -268,9 +286,11 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     const doc = readDoc(plan.id, stage.file);
     const current = stage.section ? readSection(doc, stage.section) : doc;
     if (!current) throw new Error('Belum ada dokumen untuk direvisi');
-    messages = [{ role: 'user', content: withExtra(refineInstruction(current, message.trim()), extra) }];
+    messages = [
+      { role: 'user', content: joinBlok(prinsip, refineInstruction(current, message.trim()), extra) }
+    ];
   } else {
-    messages = [{ role: 'user', content: withExtra(stage.first(ctx), extra) }];
+    messages = [{ role: 'user', content: joinBlok(prinsip, stage.first(ctx), extra, ears) }];
   }
 
   emit('start', { stage: stageId, mode, tier: stage.tier });
@@ -353,7 +373,10 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   return { content: clean, model: usedModel };
 }
 
-/** Sisipkan blok Konteks tanpa mengubah prompt asli di prompts.js. */
-function withExtra(body, extra) {
-  return extra ? `${body}\n\n${extra}` : body;
+/** Gabung beberapa blok prompt, buang yang kosong. Urutannya urutan penulisan. */
+function joinBlok(...blok) {
+  return blok
+    .map((b) => String(b || '').trim())
+    .filter(Boolean)
+    .join('\n\n');
 }

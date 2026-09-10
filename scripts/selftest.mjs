@@ -13,6 +13,7 @@ import { normalizeGraph, readyTasks } from '../server/pipeline/graph.js';
 import { pickClientIp, pickSecure } from '../server/lib/net.js';
 import { modelState } from '../web/src/components/model-health.js';
 import { diffLines, ringkas } from '../web/src/lib/diff.js';
+import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/pipeline/ears.js';
 
 let pass = 0;
 let fail = 0;
@@ -705,6 +706,112 @@ await check('semua baris berubah tidak menghasilkan penciutan', () => {
   const r = ringkas(diffLines(L('a', 'b'), L('c', 'd')).rows);
   return r.every((x) => x.type !== 'skip') ? true : JSON.stringify(r);
 });
+
+/* ----------------------------------------------------- pipeline/ears.js */
+
+// Pemeriksa ini yang menentukan butir mana yang dianggap belum bisa diverifikasi,
+// dan daftarnya dikirim mentah-mentah ke tahap Audit. Salah menandai berarti
+// auditor melaporkan temuan palsu, atau melewatkan yang sungguhan.
+
+head('bentuk requirement EARS');
+
+await check('bentuk selalu berlaku dikenali', () =>
+  eq(bentukEars('SISTEM HARUS mencatat setiap perubahan stok.'), 'selalu'));
+
+await check('bentuk dipicu kejadian dikenali', () =>
+  eq(bentukEars('KETIKA kasir menekan Simpan, SISTEM HARUS mengurangi stok.'), 'kejadian'));
+
+await check('bentuk berlaku selama keadaan dikenali', () =>
+  eq(bentukEars('SELAMA koneksi terputus, SISTEM HARUS menonaktifkan tombol Simpan.'), 'keadaan'));
+
+await check('bentuk penanganan kondisi dikenali', () =>
+  eq(bentukEars('JIKA stok tidak cukup, MAKA SISTEM HARUS menolak pesanan.'), 'kondisi'));
+
+// Inilah bentuk yang mau dihilangkan: tidak menyebut pemicu, tidak bisa diuji.
+await check('prosa bebas ditolak', () =>
+  eq(bentukEars('Pengguna bisa menambah produk dengan nama dan harga.'), null));
+
+await check('kata kunci huruf kecil ditolak', () =>
+  eq(bentukEars('ketika kasir menekan Simpan, sistem harus mengurangi stok.'), null));
+
+await check('KETIKA tanpa SISTEM HARUS ditolak', () =>
+  eq(bentukEars('KETIKA kasir menekan Simpan, stok berkurang.'), null));
+
+await check('JIKA tanpa MAKA ditolak', () =>
+  eq(bentukEars('JIKA stok tidak cukup, SISTEM HARUS menolak pesanan.'), null));
+
+await check('SISTEM HARUS tanpa perilaku ditolak', () => eq(bentukEars('SISTEM HARUS'), null));
+
+await check('spasi di tepi tidak mengganggu', () =>
+  eq(bentukEars('   SISTEM HARUS mencatat waktu.   '), 'selalu'));
+
+head('pembacaan butir kemampuan dari PRD');
+
+const PRD_EARS = [
+  '## Fitur',
+  '',
+  '### Catat pesanan',
+  '- **Prioritas:** MUST',
+  '- **Kemampuan konkret:**',
+  '  - KETIKA kasir menekan Simpan pesanan, SISTEM HARUS mengurangi stok bahan.',
+  '  - Pesanan bisa diubah sebelum disimpan.',
+  '- **Di luar cakupan fitur ini:**',
+  '  - Pembayaran non-tunai.',
+  '',
+  '### Kelola menu',
+  '- **Prioritas:** SHOULD',
+  '- **Kemampuan konkret:**',
+  '  - SISTEM HARUS menyimpan harga menu dalam rupiah bulat.'
+].join('\n');
+
+await check('butir terbaca dari tiap fitur', () => {
+  const b = butirKemampuan(PRD_EARS);
+  return b.length === 3 ? true : JSON.stringify(b);
+});
+
+// Butir di bawah "Di luar cakupan" bukan requirement; ikut terbaca berarti
+// auditor akan melaporkan temuan palsu.
+await check('butir di luar blok kemampuan tidak ikut terbaca', () => {
+  const b = butirKemampuan(PRD_EARS);
+  return b.every((x) => !/Pembayaran non-tunai/.test(x.teks)) ? true : JSON.stringify(b);
+});
+
+await check('nama fitur ikut tercatat di tiap butir', () => {
+  const b = butirKemampuan(PRD_EARS);
+  return b[0].fitur === 'Catat pesanan' && b[2].fitur === 'Kelola menu' ? true : JSON.stringify(b.map((x) => x.fitur));
+});
+
+await check('penanda tebal tanpa titik dua tetap dikenali', () => {
+  const md = ['### A', '- Kemampuan konkret', '  - SISTEM HARUS jalan.'].join('\n');
+  return eq(butirKemampuan(md).length, 1);
+});
+
+head('laporan pelanggaran untuk tahap Audit');
+
+await check('menghitung sesuai dan melanggar', () => {
+  const r = periksaEars(PRD_EARS);
+  return r.total === 3 && r.sesuai === 2 && r.pelanggaran.length === 1 ? true : JSON.stringify(r);
+});
+
+await check('pelanggaran menyebut fitur asalnya', () =>
+  eq(periksaEars(PRD_EARS).pelanggaran[0].fitur, 'Catat pesanan'));
+
+await check('laporan menyebut butir yang melanggar', () => {
+  const l = laporanEars(PRD_EARS);
+  return /Pesanan bisa diubah/.test(l) && /1 butir|2 dari 3/.test(l) ? true : l.slice(0, 160);
+});
+
+// Dokumen tanpa bagian Fitur tidak boleh menghasilkan laporan — tahap lain juga
+// memanggil buildCtx, dan laporan kosong yang tertempel cuma jadi derau di prompt.
+await check('dokumen tanpa butir menghasilkan laporan kosong', () => eq(laporanEars('# Kosong'), ''));
+
+await check('semua butir sesuai menghasilkan laporan positif', () => {
+  const bersih = ['### A', '- **Kemampuan konkret:**', '  - SISTEM HARUS jalan.'].join('\n');
+  const l = laporanEars(bersih);
+  return /semuanya sudah berbentuk EARS/.test(l) ? true : l;
+});
+
+await check('masukan kosong tidak melempar', () => eq(periksaEars(undefined).total, 0));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

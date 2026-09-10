@@ -5,6 +5,7 @@ import { ArrowRight, FolderPlus, Sparkles } from 'lucide-react';
 import { get, post, subscribe } from '../lib/api.js';
 import { relativeTime, compactNumber } from '../lib/format.js';
 import { Spinner, EmptyState, Modal, Field, ErrorNote } from '../components/ui.jsx';
+import PrinciplesPanel from '../components/PrinciplesPanel.jsx';
 
 function StatStrip() {
   const [stats, setStats] = useState(null);
@@ -97,6 +98,8 @@ export default function Home() {
 
   const list = workspaces.data?.workspaces || [];
   const activeId = workspaceId || plansQuery.data?.workspace?.id;
+  // Dari /api/workspaces kalau ada; kalau tidak, dari payload daftar plan.
+  const ws = list.find((w) => w.id === activeId) || plansQuery.data?.workspace || null;
 
   async function createWorkspace(e) {
     e.preventDefault();
@@ -124,6 +127,15 @@ export default function Home() {
         </div>
         <StatStrip />
       </div>
+
+      {ws && (
+        <PrinciplesPanel
+          workspaceId={ws.id}
+          workspaceName={ws.name}
+          principles={ws.principles || ''}
+          bisaUbah={ws.member_role ? ws.member_role === 'owner' : true}
+        />
+      )}
 
       {list.length > 1 && (
         <div className="mt-6 flex flex-wrap items-center gap-1.5">

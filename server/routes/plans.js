@@ -9,6 +9,7 @@ import {
   createWorkspace,
   assertWorkspace,
   workspaceMembers,
+  setPrinciples,
   defaultWorkspace,
   createPlan,
   planFor,
@@ -51,6 +52,20 @@ export function register(router) {
     json(res, 201, { workspace: createWorkspace(user.id, name) });
   });
 
+  /**
+   * Prinsip workspace: aturan yang mengikat seluruh plan di dalamnya.
+   *
+   * Berbeda dari tab Konteks yang berlaku per plan, ini masuk sebagai batasan ke
+   * setiap tahap di setiap plan — dan tahap Audit ikut memeriksa kepatuhannya.
+   */
+  router.patch('/api/workspaces/:id', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const { principles } = await readJson(req);
+    if (principles === undefined) throw badRequest('Tidak ada yang diubah');
+    const teks = setPrinciples(user, params.id, principles);
+    json(res, 200, { workspace: { id: params.id, principles: teks } });
+  });
+
   router.get('/api/workspaces/:id/members', (req, res, { params }) => {
     const user = requireUser(req);
     assertWorkspace(user, params.id);
@@ -64,7 +79,7 @@ export function register(router) {
     const wsId = url.searchParams.get('workspaceId');
     const ws = wsId ? assertWorkspace(user, wsId) : defaultWorkspace(user.id);
     json(res, 200, {
-      workspace: { id: ws.id, name: ws.name, slug: ws.slug },
+      workspace: { id: ws.id, name: ws.name, slug: ws.slug, principles: ws.principles || '' },
       plans: plansIn(ws.id).map((p) => ({
         id: p.id,
         name: p.name,

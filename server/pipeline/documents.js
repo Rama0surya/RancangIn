@@ -240,9 +240,14 @@ export function buildCtx(plan) {
     transcript = [chat, qa].filter((s) => s.trim()).join('\n\n---\n\n');
   }
 
+  // Prinsip workspace ikut dibawa ke SETIAP tahap. Dibaca di sini, bukan di tiap
+  // pemanggil, supaya tidak ada tahap yang bisa lupa membawanya.
+  const ws = get('SELECT principles FROM workspaces WHERE id = ?', plan.workspace_id);
+
   return {
     idea: plan.idea,
     name: plan.name,
+    principles: (ws?.principles || '').trim(),
     // Stack yang sudah diputuskan pengguna. Jadi batasan keras di tahap 3, bukan
     // sekadar bahan pertimbangan.
     stackNote: plan.stack_note || '',

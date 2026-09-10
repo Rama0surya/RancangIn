@@ -350,6 +350,24 @@ const MIGRATIONS = [
     SELECT lower(hex(randomblob(7))), plan_id, path, content, 'awal', '', length(content), updated_at
     FROM documents WHERE trim(content) <> '';
     `
+  },
+
+  {
+    id: 7,
+    name: 'prinsip-workspace',
+    sql: `
+    -- Aturan yang berlaku untuk SEMUA plan di workspace ini.
+    --
+    -- Sebelum ini satu-satunya tempat aturan proyek hidup adalah CLAUDE.md, yang
+    -- dihasilkan di tahap 10 — artinya ia KELUARAN, bukan masukan. Akibatnya tiap
+    -- plan baru mulai dari nol: keputusan yang sama diulang, dan keputusan yang
+    -- berbeda tidak pernah ketahuan berbeda sampai kodenya ditulis.
+    --
+    -- Prinsip di sini masuk sebagai batasan sejak tahap 1, dan tahap Audit ikut
+    -- memeriksanya. Kosong berarti tidak ada batasan tambahan — perilakunya sama
+    -- persis seperti sebelum migrasi ini.
+    ALTER TABLE workspaces ADD COLUMN principles TEXT NOT NULL DEFAULT '';
+    `
   }
 ];
 

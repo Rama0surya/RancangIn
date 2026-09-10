@@ -305,6 +305,48 @@ if (planId) {
   await biasa('DELETE', `/api/plans/${planId}`);
 }
 
+/* ---------------------------------------------------- prinsip workspace */
+
+head('prinsip workspace');
+
+const wsku = await biasa('GET', '/api/workspaces');
+const wsId = wsku.data?.workspaces?.[0]?.id;
+check('workspace terbaca', Boolean(wsId), JSON.stringify(wsku.data).slice(0, 120));
+
+if (wsId) {
+  const ATURAN = 'Selalu pakai TypeScript. Dilarang memakai layanan berbayar.';
+
+  const simpan = await biasa('PATCH', `/api/workspaces/${wsId}`, { principles: ATURAN });
+  check('pemilik bisa menyimpan prinsip', simpan.status === 200, JSON.stringify(simpan.data).slice(0, 120));
+  check('isinya kembali apa adanya', simpan.data?.workspace?.principles === ATURAN);
+
+  const baca = await biasa('GET', '/api/plans');
+  check('prinsip ikut di payload workspace', baca.data?.workspace?.principles === ATURAN, JSON.stringify(baca.data?.workspace));
+
+  // Prinsip mengikat SEMUA plan di workspace, termasuk milik anggota lain — jadi
+  // ia bukan preferensi pribadi dan tidak boleh diubah sembarang anggota.
+  const orangKetiga = session();
+  await orangKetiga('POST', '/api/auth/signup', {
+    email: `apicheck-ws-${stamp}@uji.test`,
+    password: PW,
+    name: 'Bukan pemilik',
+    invite: process.env.SIGNUP_INVITE_CODE || undefined
+  });
+  const tolak = await orangKetiga('PATCH', `/api/workspaces/${wsId}`, { principles: 'diambil alih' });
+  check('orang luar tidak bisa mengubah prinsip', tolak.status === 403 || tolak.status === 404, `status ${tolak.status}`);
+
+  const kosong = await biasa('PATCH', `/api/workspaces/${wsId}`, {});
+  check('permintaan tanpa isi ditolak', kosong.status === 400, `status ${kosong.status}`);
+
+  const panjang = await biasa('PATCH', `/api/workspaces/${wsId}`, { principles: 'x'.repeat(9000) });
+  check('isi kepanjangan dipotong, bukan ditolak', (panjang.data?.workspace?.principles || '').length === 8000,
+    `panjang ${(panjang.data?.workspace?.principles || '').length}`);
+
+  await biasa('PATCH', `/api/workspaces/${wsId}`, { principles: '' });
+  const bersih = await biasa('GET', '/api/plans');
+  check('prinsip bisa dikosongkan lagi', !bersih.data?.workspace?.principles);
+}
+
 /* -------------------------------------------------------- riwayat dokumen */
 
 head('riwayat dan pemulihan dokumen');

@@ -1,6 +1,8 @@
 // Definisi pipeline. Satu tahap = satu panggilan model dengan satu tujuan sempit.
 // Urutan tidak boleh dilompati: tiap tahap butuh tahap sebelumnya sudah dikunci.
 
+import { ATURAN_EARS } from './ears.js';
+
 const PERSONA = `Kamu adalah senior product engineer yang menyiapkan dokumen perencanaan
 untuk dieksekusi oleh AI coding agent (Claude Code, Cursor, dan sejenisnya).
 
@@ -15,6 +17,32 @@ Prinsip kerja kamu:
 const NO_PREAMBLE = `Keluarkan HANYA isi dokumen dalam format markdown.
 Tanpa kalimat pembuka, tanpa penutup, tanpa pagar kode yang membungkus seluruh dokumen,
 tanpa komentar tentang pekerjaanmu sendiri.`;
+
+/**
+ * Prinsip workspace, ditempel di DEPAN pesan tiap tahap.
+ *
+ * Sengaja di depan, bukan di belakang bersama blok Konteks: ini batasan, bukan
+ * bahan pertimbangan. Yang ditaruh di belakang cenderung diperlakukan model
+ * sebagai referensi tambahan, sementara ini harus mengalahkan preferensi
+ * bawaannya.
+ *
+ * Prinsip kosong menghasilkan string kosong — plan di workspace tanpa prinsip
+ * berperilaku persis seperti sebelum fitur ini ada.
+ */
+export function principlesBlock(principles) {
+  const teks = String(principles || '').trim();
+  if (!teks) return '';
+  const pagar = '"""';
+  return [
+    'PRINSIP WORKSPACE — batasan yang mengikat untuk seluruh dokumen di bawah.',
+    'Kalau instruksi tahap ini bertabrakan dengan prinsip di sini, PRINSIP YANG MENANG.',
+    'Kalau sebuah prinsip membuat sesuatu tidak mungkin, tulis itu apa adanya sebagai',
+    'catatan di dokumen, jangan diam-diam melanggarnya.',
+    pagar,
+    teks,
+    pagar
+  ].join('\n');
+}
 
 export const STAGES = [
   {
@@ -184,9 +212,8 @@ Tulis bagian FITUR dari PRD. Mulai dengan heading "## Fitur".
 Untuk tiap fitur:
 ### <nama fitur>
 - **Prioritas:** MUST / SHOULD / LATER
-- **Kemampuan konkret:** poin-poin yang bisa diverifikasi.
-  Buruk : "manajemen produk yang powerful"
-  Baik  : "pengguna bisa menambah produk dengan nama, harga, stok, dan satu gambar"
+- **Kemampuan konkret:**
+${ATURAN_EARS}
 - **Di luar cakupan fitur ini:** poin-poin.
 
 Maksimal 7 fitur MUST. Kalau kandidatnya lebih banyak, potong, lalu tulis di akhir
@@ -412,6 +439,20 @@ Periksa minimal enam hal ini:
    rute: kalau ia tidak menghasilkan rute yang sama dengan Daftar Halaman, itu temuan.
 
 ## Kalau tidak ada temuan
+Dua kategori tambahan, masing-masing hanya kalau bahannya dikirim bersama pesan ini:
+
+## Kepatuhan pada prinsip workspace
+Hanya kalau blok PRINSIP WORKSPACE ada. Sebutkan tiap tempat di PRD yang melanggarnya.
+Prinsip mengalahkan kenyamanan implementasi, jadi "sulit dikerjakan" bukan alasan sah
+untuk melanggar.
+
+## Bentuk requirement
+Daftar butir yang belum berbentuk EARS sudah DIHITUNG di luar dan dikirim bersama pesan
+ini. Salin apa adanya: jangan menghitung ulang, dan jangan menambah butir yang tidak ada
+di daftar itu. Tugasmu menilai seberapa berat akibatnya, bukan mendeteksinya. Butir yang
+tidak menyebut pemicu tidak bisa diverifikasi coding agent, jadi perlakukan sebagai
+temuan serius kalau ia menyangkut fitur MUST.
+
 Tulis "Tidak ada temuan pada kategori ini" secara eksplisit per kategori.
 Jangan mengarang temuan supaya kelihatan bekerja, dan jangan menyembunyikan
 temuan supaya kelihatan rapi.

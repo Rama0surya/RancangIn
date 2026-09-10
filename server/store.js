@@ -62,6 +62,31 @@ export function assertWorkspace(user, workspaceId) {
   return ws;
 }
 
+/**
+ * Ganti prinsip workspace.
+ *
+ * Hanya pemilik dan admin yang boleh: prinsip ini mengikat SELURUH plan di
+ * workspace, termasuk milik anggota lain, jadi ia bukan preferensi pribadi.
+ */
+export function setPrinciples(user, workspaceId, principles) {
+  const ws = assertWorkspace(user, workspaceId);
+  const member = get(
+    'SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+    workspaceId,
+    user.id
+  );
+  if (user.role !== 'admin' && member?.role !== 'owner') {
+    throw forbidden('Hanya pemilik workspace yang bisa mengubah prinsip');
+  }
+
+  // Dibatasi supaya tidak diam-diam memakan jendela konteks tiap tahap. 8.000
+  // karakter kira-kira dua ribu token — sudah sangat lapang untuk sekumpulan
+  // aturan, dan masih jauh dari mengganggu dokumen yang sedang ditulis.
+  const teks = String(principles ?? '').trim().slice(0, 8000);
+  run('UPDATE workspaces SET principles = ? WHERE id = ?', teks, ws.id);
+  return teks;
+}
+
 export const workspaceMembers = (workspaceId) =>
   all(
     `SELECT u.id, u.email, u.name, m.role, m.created_at
