@@ -20,7 +20,8 @@ import {
   publicPlan,
   featuresOf,
   tasksOf,
-  subfeaturesForPlan
+  subfeaturesForPlan,
+  syncStatusDoc
 } from '../store.js';
 import {
   STAGE_META,
@@ -44,6 +45,7 @@ import {
   restoreVersion,
   ALLOWED_FILES
 } from '../pipeline/documents.js';
+import { parseFindings, openDecisions } from '../pipeline/status.js';
 import { normalizePrefs } from '../llm/router.js';
 import { normalizeScan, repoSummary } from '../pipeline/repo.js';
 import { run, nowIso } from '../db.js';
@@ -115,6 +117,9 @@ export function register(router) {
   router.get('/api/plans/:id', (req, res, { params }) => {
     const user = requireUser(req);
     const plan = planFor(user, params.id);
+    // Murah dan aman dipanggil sesering ini: writeDoc menolak menulis kalau isinya
+    // sama persis, jadi ia tidak menambah versi dan tidak menyentuh disk.
+    syncStatusDoc(plan.id);
     json(res, 200, {
       plan: publicPlan(plan),
       stageMeta: STAGE_META,
@@ -246,7 +251,42 @@ export function register(router) {
     const plan = planFor(user, params.id);
     const { stage, locked } = await readJson(req);
     setLock(plan.id, stage, Boolean(locked));
+    syncStatusDoc(plan.id);
     json(res, 200, { stages: stageStates(plan.id) });
+  });
+
+  /**
+   * Temuan audit dalam bentuk daftar, bukan markdown 10 KB.
+   *
+   * Gerbang kunci sudah lama MENGHITUNG temuan [BLOCKER], tapi tidak ada satu pun
+   * tempat di antarmuka yang MENAMPILKANNYA. Akibatnya pengguna yang kena gerbang
+   * cuma menerima satu kalimat galat, lalu harus membuka dokumen audit, membaca
+   * seluruhnya, dan menyusun sendiri perbaikannya di tab Chat. Di situlah alur
+   * perencanaan ini paling sering berhenti.
+   */
+  router.get('/api/plans/:id/findings', (req, res, { params }) => {
+    const user = requireUser(req);
+    const plan = planFor(user, params.id);
+
+    const findings = parseFindings(readDoc(plan.id, 'docs/04-audit.md'));
+
+    // Keputusan yang menggantung dikirim UTUH, bukan cuma dihitung.
+    //
+    // Uji nyata menunjukkan kenapa: dari lima temuan BLOCKER yang dicoba dibereskan
+    // lewat chat, nol menghasilkan tambalan — model dengan benar menolak dan
+    // menjawab "ini menuntut keputusanmu, dan itu keputusan yang sama yang
+    // kutanyakan dua putaran lalu". Yang kurang bukan kepintaran model, melainkan
+    // satu tempat bagi manusia untuk menjawabnya sekali.
+    const keputusan = openDecisions(
+      readDoc(plan.id, 'docs/02-prd.md') + '\n' + readDoc(plan.id, 'docs/01-stack.md')
+    ).filter((k) => k.mendesak);
+
+    json(res, 200, {
+      findings,
+      blockers: findings.filter((f) => f.severity === 'BLOCKER').length,
+      keputusan: keputusan.slice(0, 25),
+      keputusanTotal: keputusan.length
+    });
   });
 
   /* ------------------------------------------------------------- dokumen */
@@ -399,6 +439,10 @@ export function register(router) {
   router.get('/api/plans/:id/export', (req, res, { params }) => {
     const user = requireUser(req);
     const plan = planFor(user, params.id);
+
+    // Disegarkan tepat sebelum diarsipkan. Laporan kesiapan yang usang lebih
+    // berbahaya daripada tidak ada: ia meyakinkan pembacanya pada keadaan lama.
+    syncStatusDoc(plan.id);
 
     const entries = [];
     for (const path of ALLOWED_FILES) {

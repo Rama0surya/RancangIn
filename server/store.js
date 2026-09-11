@@ -5,8 +5,10 @@
 import { all, get, run, tx, newId, nowIso, slugify, uniqueSlug } from './db.js';
 import { forbidden, notFound, badRequest } from './lib/http.js';
 import { ensureStages, stageStates } from './pipeline/stages.js';
-import { listDocs, progressFromTasks, writeDoc } from './pipeline/documents.js';
+import { listDocs, progressFromTasks, writeDoc, readDoc } from './pipeline/documents.js';
 import { buildBreakdown, buildTaskIndex } from './pipeline/breakdown.js';
+import { buildStatus, parseFindings, openDecisions } from './pipeline/status.js';
+import { STAGES } from './pipeline/prompts.js';
 import { repoSummary } from './pipeline/repo.js';
 
 /* ------------------------------------------------------------ workspace */
@@ -705,6 +707,44 @@ export function syncBreakdownDoc(planId) {
   writeDoc(planId, 'docs/tasks.json', buildTaskIndex({ features: fitur, subfeatures: sub, tasks: task }), {
     source: 'rincian'
   });
+}
+
+/**
+ * Tulis ulang docs/00-status.md dari keadaan plan sekarang.
+ *
+ * Dipanggil dari mana pun keadaan plan berubah — tahap dijalankan, dikunci, task
+ * berubah — dan sekali lagi tepat sebelum ekspor. Laporan kesiapan yang usang
+ * lebih berbahaya daripada tidak ada laporan sama sekali: ia meyakinkan pembacanya
+ * pada keadaan yang sudah tidak berlaku.
+ */
+export function syncStatusDoc(planId) {
+  const plan = get('SELECT id, name FROM plans WHERE id = ?', planId);
+  if (!plan) return;
+
+  const task = tasksOf(planId);
+  const stages = STAGES.map((s) => {
+    const row = get('SELECT status, stale FROM plan_stages WHERE plan_id = ? AND stage_id = ?', planId, s.id);
+    return { id: s.id, title: s.title, status: row?.status || 'todo', stale: Boolean(row?.stale) };
+  });
+
+  writeDoc(
+    planId,
+    'docs/00-status.md',
+    buildStatus({
+      plan,
+      stages,
+      findings: parseFindings(readDoc(planId, 'docs/04-audit.md')),
+      keputusan: openDecisions(readDoc(planId, 'docs/02-prd.md') + '\n' + readDoc(planId, 'docs/01-stack.md')),
+      counts: {
+        features: featuresOf(planId).length,
+        subfeatures: subfeaturesForPlan(planId).length,
+        tasks: task.length,
+        done: task.filter((t) => t.status === 'done').length
+      },
+      tasksBerverifikasi: task.filter((t) => String(t.verify || '').trim()).length
+    }),
+    { source: 'status' }
+  );
 }
 
 /** progress.md selalu mencerminkan status task terbaru, termasuk yang diubah CLI. */

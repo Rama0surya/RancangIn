@@ -5,6 +5,9 @@ import { all, get, run, tx, newId, nowIso } from '../db.js';
 import { interviewTranscript } from './interview.js';
 
 export const ALLOWED_FILES = [
+  // Vonis kesiapan, disusun kode dari basis data — lihat status.js. Ditaruh
+  // paling depan supaya ia berkas pertama yang terbaca di .zip.
+  'docs/00-status.md',
   'docs/00-brief.md',
   'docs/01-stack.md',
   'docs/02-prd.md',

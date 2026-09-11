@@ -28,6 +28,7 @@ import FeaturesPane from '../components/FeaturesPane.jsx';
 import KanbanBoard from '../components/KanbanBoard.jsx';
 import RoadmapFlow from '../components/RoadmapFlow.jsx';
 import NodeInspector from '../components/NodeInspector.jsx';
+import FindingsBanner, { pesanPerbaikan } from '../components/FindingsBanner.jsx';
 import ContextPane from '../components/ContextPane.jsx';
 import ChatPane from '../components/ChatPane.jsx';
 
@@ -133,6 +134,23 @@ export default function PlanDetail() {
   const [pilih, setPilih] = useState(null); // { kind, id } node yang sedang dibuka
 
   const selectNode = useCallback((sel) => setPilih(sel), []);
+
+  /**
+   * Bawa satu temuan audit ke tab Chat sebagai pesan yang sudah tersusun.
+   *
+   * Sengaja TIDAK langsung dikirim. Temuan audit hampir selalu menyangkut keputusan
+   * produk yang audit itu sendiri nyatakan harus diambil manusia; mengirimkannya
+   * otomatis berarti menyerahkan keputusan itu balik ke model.
+   */
+  const [draftChat, setDraftChat] = useState('');
+
+  const bereskanTemuan = useCallback(
+    (f) => {
+      setDraftChat(pesanPerbaikan(f));
+      navigate(`/plans/${planId}/chat`);
+    },
+    [navigate, planId]
+  );
 
   const saveNode = useCallback(
     async (node, isi) => {
@@ -466,6 +484,11 @@ export default function PlanDetail() {
       />
 
       <div className="pt-6">
+        {/* Temuan audit berlaku untuk seluruh plan, bukan cuma tab Tahap, jadi ia
+            berada di atas semua tab. Pada plan yang lolos audit ia menyusut jadi
+            satu baris tipis. */}
+        <FindingsBanner planId={planId} onFix={bereskanTemuan} />
+
         {view === 'tahap' && (
           <StagesView
             plan={plan}
@@ -586,7 +609,7 @@ export default function PlanDetail() {
             onChanged={() => qc.invalidateQueries({ queryKey: ['plan', planId] })}
           />
         )}
-        {view === 'chat' && <ChatPane planId={planId} onPatched={refreshBoard} />}
+        {view === 'chat' && <ChatPane planId={planId} onPatched={refreshBoard} draft={draftChat} />}
       </div>
 
       {/* Server sudah menolak dengan 409 dan menyebutkan task mana yang terancam.

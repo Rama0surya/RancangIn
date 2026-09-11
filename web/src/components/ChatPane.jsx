@@ -12,9 +12,9 @@ const SARAN = [
   'Apakah ada tabel di skema yang tidak dipakai fitur mana pun?'
 ];
 
-export default function ChatPane({ planId, onPatched }) {
+export default function ChatPane({ planId, onPatched, draft }) {
   const qc = useQueryClient();
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(draft || '');
   const [stream, setStream] = useState(null);
   const [error, setError] = useState('');
   const cancelRef = useRef(null);
@@ -32,6 +32,14 @@ export default function ChatPane({ planId, onPatched }) {
   }, [messages.length, stream?.text]);
 
   useEffect(() => () => cancelRef.current?.(), []);
+
+  // Datang dari tombol "Bereskan" di panel temuan audit: pesannya sudah tersusun,
+  // tapi TIDAK langsung dikirim. Pengguna masih harus membacanya — temuan audit
+  // menyangkut keputusan produk, dan mengirimnya otomatis berarti membiarkan model
+  // memutuskan hal yang justru dinyatakan harus diputuskan manusia.
+  useEffect(() => {
+    if (draft) setInput(draft);
+  }, [draft]);
 
   function send(text) {
     const message = text.trim();

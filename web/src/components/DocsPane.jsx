@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { FileText, Pencil, Save, X } from 'lucide-react';
+import { FileText, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { get, put } from '../lib/api.js';
 import { DOC_LABEL } from '../lib/doc.js';
 import { bytes, relativeTime } from '../lib/format.js';
@@ -135,8 +135,30 @@ export default function DocsPane({ plan, initialPath }) {
           </div>
         </div>
 
-        {query.isLoading ? (
-          <Spinner />
+        {/* Kegagalan memuat dokumen dulu tidak punya tampilan sama sekali: isinya
+            jatuh ke string kosong dan kartunya terender polos, seolah dokumennya
+            memang kosong. Sekali terpantau panel ini juga bisa menggantung di
+            "Memuat…" tanpa jalan keluar. Keduanya butuh hal yang sama — keadaan
+            yang mengatakan apa yang terjadi, dan satu tombol untuk mencoba lagi. */}
+        {query.isError ? (
+          <div className="card space-y-3 p-5">
+            <p className="text-sm font-medium text-bad">Dokumen ini gagal dimuat.</p>
+            <p className="text-xs leading-relaxed text-muted">{query.error?.message || 'Sambungan ke server terputus.'}</p>
+            <button type="button" className="btn btn-ghost !text-xs" onClick={() => query.refetch()}>
+              <RefreshCw size={13} />
+              Coba lagi
+            </button>
+          </div>
+        ) : query.isLoading ? (
+          <div className="space-y-3">
+            <Spinner />
+            <div className="text-center">
+              <button type="button" className="btn btn-quiet !text-xs" onClick={() => query.refetch()}>
+                <RefreshCw size={13} />
+                Terlalu lama? Muat ulang
+              </button>
+            </div>
+          </div>
         ) : editing ? (
           <>
             <textarea

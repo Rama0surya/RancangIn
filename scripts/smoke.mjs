@@ -190,12 +190,28 @@ const STAGES = [
   'schema', 'contract', 'design', 'audit', 'tasks', 'agentkit'
 ];
 
+// Gerbang Audit boleh menahan, dan itu BUKAN kegagalan uji.
+//
+// Audit memang bertugas menolak plan yang bertentangan dengan dirinya sendiri, dan
+// pada ide yang cukup terbuka ia sering menemukan sesuatu yang sah. Versi
+// sebelumnya melaporkannya sebagai "GAGAL" lalu berhenti, sehingga satu gerbang
+// yang bekerja benar terlihat seperti tiga kerusakan. Yang dicatat sekarang: gerbang
+// menahan, berapa temuannya, dan tahap mana yang jadi tidak terjangkau.
+let tertahanAudit = 0;
+
 for (const stage of STAGES) {
   try {
     const r = await runStage(planId, stage);
-    await api('POST', `/api/plans/${planId}/lock`, { stage, locked: true });
+    const kunci = await api('POST', `/api/plans/${planId}/lock`, { stage, locked: true });
+    if (kunci?.error && /BLOCKER/.test(kunci.error)) throw new Error(kunci.error);
     ok(`${stage.padEnd(11)} ${String(r.chars).padStart(5)} karakter -> ${r.file || '(percakapan)'} [${r.model}]${r.truncated ? ' TERPOTONG' : ''}`);
   } catch (err) {
+    if (stage === 'audit' && /BLOCKER/.test(err.message)) {
+      const { blockers } = await api('GET', `/api/plans/${planId}/findings`);
+      tertahanAudit = blockers || 1;
+      ok(`audit       gerbang menahan seperti seharusnya: ${tertahanAudit} temuan BLOCKER, tahap sesudahnya dilewati`);
+      break;
+    }
     bad(`${stage} — ${err.message}`);
     break;
   }
@@ -212,7 +228,11 @@ try {
   bad(`fitur — ${err.message}`);
 }
 
-try {
+// Tanpa tahap Task yang jalan, tidak ada daftar task untuk diurai. Melaporkannya
+// sebagai kerusakan menutupi sebabnya yang sebenarnya, yaitu gerbang audit.
+if (tertahanAudit) {
+  ok(`task dilewati — tahap Task tidak terjangkau selama ${tertahanAudit} temuan BLOCKER belum dibereskan`);
+} else try {
   const { tasks, source } = await api('POST', '/api/plan/tasks/generate', { planId });
   if (tasks.length) {
     const linked = tasks.filter((t) => t.featureId).length;
@@ -237,6 +257,10 @@ if (firstFeature) {
 head('papan kerja');
 try {
   const { tasks } = await api('GET', `/api/plan/tasks/list?planId=${planId}`);
+  if (!tasks.length && tertahanAudit) {
+    ok('papan kerja dilewati — belum ada task karena gerbang audit menahan');
+    throw { dilewati: true };
+  }
   if (!tasks.length) throw new Error('daftar task kosong');
 
   const target = tasks[0];
@@ -258,7 +282,7 @@ try {
   if (reset.tasks.every((t) => t.status === 'todo')) ok('reset mengembalikan semua task ke todo');
   else bad('reset tidak bersih');
 } catch (err) {
-  bad(`papan kerja — ${err.message}`);
+  if (!err?.dilewati) bad(`papan kerja — ${err.message}`);
 }
 
 head('chat revisi PRD');
@@ -283,6 +307,20 @@ try {
   const isZip = buf[0] === 0x50 && buf[1] === 0x4b;
   if (res.ok && isZip && buf.length > 500) ok(`ekspor .zip valid, ${(buf.length / 1024).toFixed(1)} KB`);
   else bad(`ekspor tidak valid (${buf.length} byte)`);
+
+  // Sebuah .zip yang "valid" pernah berarti sangat sedikit: plan yang tertahan
+  // gerbang audit tetap menghasilkan arsip 41,9 KB yang tampak lengkap, padahal
+  // isinya nol task dan empat pertentangan yang belum diputuskan. Yang diperiksa
+  // di sini bukan lagi bentuk arsipnya, melainkan apakah ia jujur soal itu.
+  const isiZip = buf.toString('latin1');
+  if (isiZip.includes('docs/00-status.md')) ok('laporan kesiapan ikut di dalam .zip');
+  else bad('docs/00-status.md tidak ikut diekspor');
+
+  const status = await api('GET', `/api/plans/${planId}/doc?path=${encodeURIComponent('docs/00-status.md')}`);
+  const vonis = /## (SIAP|BELUM SIAP) DIKERJAKAN/.exec(status.content || '')?.[1];
+  if (!vonis) bad('laporan kesiapan tidak memuat vonis');
+  else if (tertahanAudit && vonis === 'SIAP') bad('plan tertahan audit tapi dilaporkan SIAP');
+  else ok(`vonis kesiapan "${vonis}" sejalan dengan keadaan plan`);
 
   const { shareSlug } = await api('POST', `/api/plans/${planId}/share`, { enabled: true });
   const shared = await fetch(`${BASE}/api/share/${shareSlug}`).then((r) => r.json());

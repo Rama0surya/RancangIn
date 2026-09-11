@@ -18,6 +18,7 @@ import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSu
 import { impactOf, impactSummary, normalizeEntry, releasable, isApplied, URUTAN } from '../server/pipeline/change.js';
 import { buildBreakdown, buildTaskIndex, urutanAman } from '../server/pipeline/breakdown.js';
 import { buildSuggestPrompt, nodeSebagaiTeks, normalizeSuggestion, ringkasPerubahan } from '../server/pipeline/suggest.js';
+import { buildStatus, parseFindings, openDecisions } from '../server/pipeline/status.js';
 
 let pass = 0;
 let fail = 0;
@@ -1332,6 +1333,178 @@ await check('field yang tidak disarankan tidak dihitung berubah', () =>
 
 await check('spasi di ujung tidak dihitung sebagai perubahan', () =>
   eq(ringkasPerubahan('feature', { title: 'A' }, { title: ' A ' }), []));
+
+/* --------------------------------------------------- pipeline/status.js */
+
+// Laporan kesiapan. Yang diuji di sini adalah satu hal: apakah plan yang BELUM
+// beres benar-benar terbaca sebagai belum beres. Sebuah plan yang berhenti di
+// gerbang Audit tetap bisa diekspor jadi .zip 41,9 KB yang tampak lengkap —
+// isinya nol task dan empat pertentangan yang belum diputuskan.
+
+head('membaca temuan audit');
+
+const AUDIT = [
+  '## Tabel Silang',
+  '',
+  '| Fitur | Halaman |',
+  '|---|---|',
+  '| Katalog menu | /kasir |',
+  '',
+  '## Temuan',
+  '',
+  '### 1. [BLOCKER] Keputusan teknis melarang layar stok, PRD menjadikannya MUST',
+  '',
+  'Dokumen saling bertentangan.',
+  '',
+  'Dampak: agent akan membangun barang yang salah.',
+  '',
+  '### 2. [WARN] Pohon folder tidak memuat empat folder yang dipakai PRD',
+  '',
+  'Daftar folder tidak lengkap.',
+  '',
+  'Dampak: bootstrap.dart tidak dibuat.',
+  ''
+].join('\n');
+
+await check('temuan terbaca berikut tingkat keparahannya', () => {
+  const f = parseFindings(AUDIT);
+  return f.length === 2 && f[0].severity === 'BLOCKER' && f[1].severity === 'WARN' ? true : JSON.stringify(f);
+});
+
+await check('nomor dan judul terbaca apa adanya', () => {
+  const f = parseFindings(AUDIT)[0];
+  return f.no === 1 && /melarang layar stok/.test(f.title) ? true : JSON.stringify(f);
+});
+
+// "Dampak" adalah kalimat yang menentukan urutan pengerjaan, jadi ia dipisah
+// supaya bisa ditampilkan tanpa memaksa pengguna membaca seluruh badan temuan.
+await check('kalimat dampak dipisah dari badan temuan', () => {
+  const f = parseFindings(AUDIT)[0];
+  return /membangun barang yang salah/.test(f.impact) ? true : `impact=${f.impact}`;
+});
+
+await check('badan temuan berhenti di temuan berikutnya', () => {
+  const f = parseFindings(AUDIT)[0];
+  return !/Pohon folder/.test(f.body) ? true : f.body;
+});
+
+await check('tabel silang di atas Temuan tidak ikut terbaca', () => eq(parseFindings(AUDIT).length, 2));
+
+await check('dokumen kosong menghasilkan daftar kosong', () => eq(parseFindings(''), []));
+
+head('keputusan yang menggantung');
+
+await check('penanda BELUM DIPUTUSKAN terkumpul', () => {
+  const d = openDecisions('- `bahan` | BELUM DIPUTUSKAN — wajib ditanyakan\n- biasa saja\n- isi seed BELUM DIPUTUSKAN');
+  return d.length === 2 ? true : JSON.stringify(d);
+});
+
+await check('baris kembar tidak dihitung dua kali', () =>
+  eq(openDecisions('x BELUM DIPUTUSKAN\nx BELUM DIPUTUSKAN').length, 1));
+
+// Dua jenis yang sangat berbeda memakai penanda yang sama. Menyamakan keduanya
+// menghasilkan daftar 39 baris yang tidak ada yang membacanya sampai habis.
+await check('baris yang menahan sebuah berkas ditandai mendesak', () => {
+  const d = openDecisions('- pesan | BELUM DIPUTUSKAN, wajib ditanyakan sebelum stok_page.dart ditulis');
+  return d[0]?.mendesak === true ? true : JSON.stringify(d);
+});
+
+await check('catatan di luar cakupan tidak ditandai mendesak', () => {
+  const d = openDecisions('- Di luar cakupan fitur ini: pajak, diskon. Semua BELUM DIPUTUSKAN.');
+  return d[0]?.mendesak === false ? true : JSON.stringify(d);
+});
+
+await check('baris tabel dengan penanda dihitung mendesak', () => {
+  const d = openDecisions('| seed_tulis | BELUM DIPUTUSKAN | /error | false |');
+  return d[0]?.mendesak === true ? true : JSON.stringify(d);
+});
+
+head('vonis kesiapan');
+
+const STAGE_SIAP = [
+  { id: 'brief', title: 'Brief', status: 'locked' },
+  { id: 'tasks', title: 'Task', status: 'locked' }
+];
+
+await check('plan tanpa blocker dan punya task dinyatakan siap', () => {
+  const md = buildStatus({
+    stages: STAGE_SIAP,
+    findings: [],
+    counts: { features: 3, subfeatures: 5, tasks: 12, done: 0 },
+    tasksBerverifikasi: 12
+  });
+  return /## SIAP DIKERJAKAN/.test(md) ? true : md.slice(0, 200);
+});
+
+// Inilah yang paling penting: plan yang berhenti di gerbang audit TIDAK boleh
+// terbaca sebagai siap, sekalipun dokumennya tebal dan .zip-nya valid.
+await check('plan dengan temuan BLOCKER dinyatakan belum siap', () => {
+  const md = buildStatus({
+    stages: STAGE_SIAP,
+    findings: parseFindings(AUDIT),
+    counts: { features: 14, subfeatures: 3, tasks: 20, done: 0 }
+  });
+  return /## BELUM SIAP DIKERJAKAN/.test(md) && /Jangan mulai menulis kode/.test(md) ? true : md.slice(0, 300);
+});
+
+await check('plan tanpa satu task pun dinyatakan belum siap', () => {
+  const md = buildStatus({ stages: STAGE_SIAP, findings: [], counts: { features: 14, tasks: 0 } });
+  return /BELUM SIAP/.test(md) && /Belum ada satu task pun/.test(md) ? true : md.slice(0, 300);
+});
+
+await check('tahap yang belum terkunci disebut namanya', () => {
+  const md = buildStatus({
+    stages: [...STAGE_SIAP, { id: 'audit', title: 'Audit', status: 'todo' }],
+    findings: [],
+    counts: { tasks: 5 }
+  });
+  return /Audit/.test(md) && /belum terkunci/.test(md) ? true : md.slice(0, 400);
+});
+
+await check('judul tiap temuan BLOCKER ikut tertulis', () => {
+  const md = buildStatus({ stages: STAGE_SIAP, findings: parseFindings(AUDIT), counts: { tasks: 3 } });
+  return /melarang layar stok/.test(md) ? true : 'judul temuan tidak muncul';
+});
+
+await check('temuan WARN tidak ikut menahan vonis', () => {
+  const md = buildStatus({
+    stages: STAGE_SIAP,
+    findings: parseFindings(AUDIT).filter((f) => f.severity === 'WARN'),
+    counts: { tasks: 3 }
+  });
+  return /## SIAP DIKERJAKAN/.test(md) ? true : md.slice(0, 200);
+});
+
+await check('keputusan yang menahan berkas tampil di bagiannya sendiri', () => {
+  const md = buildStatus({
+    stages: STAGE_SIAP,
+    findings: [],
+    counts: { tasks: 3 },
+    keputusan: openDecisions('| pesan | BELUM DIPUTUSKAN, wajib ditanyakan sebelum layar ditulis |')
+  });
+  return /Menghentikan penulisan berkas/.test(md) ? true : md.slice(0, 400);
+});
+
+await check('catatan di luar cakupan tidak ikut menakut-nakuti', () => {
+  const md = buildStatus({
+    stages: STAGE_SIAP,
+    findings: [],
+    counts: { tasks: 3 },
+    keputusan: openDecisions('- Di luar cakupan fitur ini: pajak. BELUM DIPUTUSKAN.')
+  });
+  return /Disebut tapi tidak menghalangi/.test(md) && !/Menghentikan penulisan/.test(md) ? true : md.slice(0, 500);
+});
+
+// Petunjuknya berbeda tergantung vonis: plan siap diarahkan ke tasks.json, plan
+// belum siap diarahkan untuk BERHENTI. Menyamakan keduanya membuat berkas ini
+// tidak berguna justru pada kasus yang paling perlu dijaga.
+await check('petunjuk untuk agent mengikuti vonisnya', () => {
+  const siap = buildStatus({ stages: STAGE_SIAP, findings: [], counts: { tasks: 3 } });
+  const belum = buildStatus({ stages: STAGE_SIAP, findings: parseFindings(AUDIT), counts: { tasks: 3 } });
+  return /docs\/tasks.json/.test(siap) && /\*\*Berhenti\.\*\*/.test(belum) ? true : 'petunjuk sama saja';
+});
+
+await check('plan kosong tidak melempar', () => typeof buildStatus() === 'string');
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);
