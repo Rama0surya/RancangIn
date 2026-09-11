@@ -15,6 +15,7 @@ import {
   updateFeature,
   deleteFeature,
   subfeaturesForPlan,
+  subfeaturesOf,
   subfeatureById,
   replaceSubfeatures,
   createSubfeature,
@@ -38,6 +39,9 @@ import {
   touchPlan
 } from '../store.js';
 import { readDoc } from '../pipeline/documents.js';
+import { completeTier } from '../llm/router.js';
+import { extractJson } from '../llm/json.js';
+import { JENIS, buildSuggestPrompt, normalizeSuggestion, ringkasPerubahan } from '../pipeline/suggest.js';
 import { parseFeatures, parseTasks, matchTasksToFeatures, generateSubfeatures, generateTasksForFeature } from '../pipeline/decompose.js';
 import { normalizeGraph } from '../pipeline/graph.js';
 import { run, nowIso } from '../db.js';
@@ -100,6 +104,7 @@ export function register(router) {
     if (!String(title || '').trim()) throw badRequest('Judul fitur masih kosong');
 
     const feature = insertFeature(plan.id, { title, summary, priority });
+    syncBreakdownDoc(plan.id);
     publish(plan.id, 'features.changed', { id: feature.id });
     json(res, 201, { feature });
   });
@@ -260,6 +265,112 @@ export function register(router) {
     const hasil = assignTaskSubfeature(plan.id, task.id, subfeatureId || null);
     publish(plan.id, 'subfeatures.changed', { featureId: task.featureId });
     json(res, 200, { task: hasil });
+  });
+
+  /* ------------------------------------------------------- saran AI node */
+
+  /**
+   * Sarankan perbaikan untuk SATU node roadmap.
+   *
+   * Yang dikembalikan tidak pernah disimpan di sini. Ia mengisi formulir di layar,
+   * pengguna menyuntingnya, lalu pengguna yang menekan simpan lewat rute PATCH yang
+   * sudah ada. Pemisahan itu disengaja: saran model yang langsung tertulis ke plan
+   * membuat pengguna kehilangan satu-satunya tempat ia bisa menolak.
+   *
+   * Konteksnya dipangkas ketat — brief, potongan induk, dan judul tetangga. Mengirim
+   * PRD 68 KB untuk merapikan satu judul sub-fitur adalah cara termahal mendapat
+   * jawaban yang sama.
+   */
+  router.post('/api/plan/roadmap/suggest', async (req, res) => {
+    const user = requireUser(req);
+    const { planId, kind, id, mode = 'sederhanakan', instruksi = '' } = await readJson(req);
+    const plan = planFor(user, planId);
+
+    if (!JENIS.includes(kind)) throw badRequest(`Jenis node "${kind}" tidak dikenal`);
+    if (!id) throw badRequest('Node yang mau dirapikan belum disebut');
+
+    const semuaTask = tasksOf(plan.id);
+    let node = null;
+    let induk = '';
+    let saudara = [];
+    let kutipan = '';
+    let kodeSendiri = '';
+
+    if (kind === 'feature') {
+      const f = featureById(plan.id, id);
+      if (!f) throw notFound('Fitur tidak ditemukan');
+      node = { title: f.title, summary: f.summary, priority: f.priority };
+      induk = plan.name;
+      saudara = featuresOf(plan.id).filter((x) => x.id !== f.id).map((x) => x.title);
+      kutipan = subfeaturesOf(f.id).map((s) => `- ${s.title}`).join('\n');
+    } else if (kind === 'subfeature') {
+      const s = subfeatureById(id);
+      if (!s) throw notFound('Sub-fitur tidak ditemukan');
+      viaFeature(user, s.feature_id);
+      const f = featureById(plan.id, s.feature_id);
+      node = { title: s.title, summary: s.summary };
+      induk = f?.title || '';
+      saudara = subfeaturesOf(s.feature_id).filter((x) => x.id !== s.id).map((x) => x.title);
+      kutipan = [f?.summary || '', ...semuaTask.filter((t) => t.subfeatureId === s.id).map((t) => `- ${t.code} ${t.title}`)]
+        .filter(Boolean)
+        .join('\n');
+    } else {
+      const t = taskById(plan.id, id);
+      if (!t) throw notFound('Task tidak ditemukan');
+      node = {
+        title: t.title,
+        description: t.description,
+        verify: t.verify,
+        files: t.files,
+        deps: t.deps,
+        acceptance: t.acceptance
+      };
+      kodeSendiri = t.code;
+      const f = t.featureId ? featureById(plan.id, t.featureId) : null;
+      const s = t.subfeatureId ? subfeatureById(t.subfeatureId) : null;
+      induk = [f?.title, s?.title].filter(Boolean).join(' → ');
+      saudara = semuaTask.filter((x) => x.featureId === t.featureId && x.id !== t.id).map((x) => `${x.code} ${x.title}`);
+      kutipan = s?.summary || f?.summary || '';
+    }
+
+    const { system, user: isi } = buildSuggestPrompt({
+      kind,
+      mode,
+      instruksi,
+      node,
+      induk,
+      saudara,
+      brief: readDoc(plan.id, 'docs/00-brief.md'),
+      kutipan
+    });
+
+    const { text, model } = await completeTier({
+      tier: 'fast',
+      system,
+      messages: [{ role: 'user', content: isi }],
+      // Batas, bukan tagihan. Model reasoning memakai anggaran ini untuk berpikir
+      // dulu sebelum menulis — lihat keterangan panjang di pipeline/interview.js.
+      maxTokens: 6000,
+      purpose: `roadmap:suggest:${kind}`,
+      planId: plan.id,
+      userId: user.id
+    });
+
+    const { saran, alasan, dibuang } = normalizeSuggestion(kind, extractJson(text), {
+      kodeSah: new Set(semuaTask.map((t) => String(t.code).toUpperCase())),
+      kodeSendiri
+    });
+
+    json(res, 200, {
+      kind,
+      id,
+      sebelum: node,
+      saran,
+      alasan,
+      dibuang,
+      berubah: ringkasPerubahan(kind, node, saran),
+      model
+    });
   });
 
   /* ----------------------------------------------------------------- task */

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, useNodesState, useEdgesState } from '@xyflow/react';
-import { ChevronRight, FileText, GitBranch, LayoutGrid, ListChecks, Plus, Wrench, X } from 'lucide-react';
+import { ChevronRight, FileText, GitBranch, LayoutGrid, ListChecks, Plus, Wrench } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
 import { EmptyState, StatusDot, cx } from './ui.jsx';
 
@@ -41,7 +41,12 @@ function FeatureNode({ data }) {
   const pct = data.total ? Math.round((data.done / data.total) * 100) : 0;
 
   return (
-    <div className="relative w-60 rounded-xl border border-line bg-surface px-3.5 py-3 shadow-sm">
+    <div
+      className={cx(
+        'relative w-60 rounded-xl border bg-surface px-3.5 py-3 shadow-sm transition-colors',
+        data.terpilih ? 'border-accent ring-1 ring-accent/40' : 'border-line'
+      )}
+    >
       <Handle type="target" position={Position.Left} />
 
       {/* Penanda fase diletakkan menonjol di sudut, seperti pada rujukan. */}
@@ -51,7 +56,17 @@ function FeatureNode({ data }) {
 
       <div className="flex items-start gap-2">
         <LayoutGrid size={14} className="mt-0.5 shrink-0 text-accent" />
-        <p className="min-w-0 flex-1 text-[0.82rem] font-semibold leading-snug">{data.label}</p>
+        {/* Judul adalah pintu masuk ke panel sunting. Seluruh isi fitur — ringkasan
+            panjang, prioritas — tidak akan pernah muat di kartu selebar ini. */}
+        <button
+          type="button"
+          onClick={data.onSelect}
+          disabled={!data.onSelect}
+          title={data.onSelect ? 'Buka dan sunting fitur ini' : undefined}
+          className="min-w-0 flex-1 text-left text-[0.82rem] font-semibold leading-snug enabled:hover:text-accent"
+        >
+          {data.label}
+        </button>
         {data.onAddSub && (
           <button
             type="button"
@@ -114,7 +129,18 @@ function GroupNode({ data }) {
                 unit kerja. Titiknya hanya muncul untuk task, yang statusnya nyata. */}
             {it.status && <StatusDot status={it.status} size={5} />}
             {it.code && <span className="font-mono text-[0.62rem] font-semibold text-accent">{it.code}</span>}
-            <span className={cx('truncate', it.status === 'done' && 'text-muted line-through')}>{it.label}</span>
+            <button
+              type="button"
+              onClick={() => data.onSelectTask?.(it.key)}
+              disabled={!data.onSelectTask || !it.status}
+              className={cx(
+                'min-w-0 truncate text-left enabled:hover:text-accent',
+                it.status === 'done' && 'text-muted line-through'
+              )}
+              title={data.onSelectTask && it.status ? `Buka dan sunting: ${it.label}` : it.label}
+            >
+              {it.label}
+            </button>
             {/* Terblokir bukan sekadar "belum dikerjakan" — ia belum BOLEH dikerjakan. */}
             {it.blocked?.length > 0 && (
               <span className="ml-auto shrink-0 font-mono text-[0.58rem] text-faint" title={`Menunggu ${it.blocked.join(', ')}`}>
@@ -150,22 +176,17 @@ function GroupNode({ data }) {
  * tampil serba "todo", bertentangan dengan badge di node induknya sendiri.
  */
 function SubNode({ data }) {
-  const [sunting, setSunting] = useState(false);
-  const [judul, setJudul] = useState(data.title);
-
   const selesai = data.items.filter((t) => t.status === 'done').length;
   const total = data.items.length;
   const status = !total ? 'todo' : selesai === total ? 'done' : data.items.some((t) => t.status === 'doing') ? 'doing' : 'todo';
 
-  function simpan() {
-    const bersih = judul.trim();
-    setSunting(false);
-    if (bersih && bersih !== data.title) data.onRename?.(bersih);
-    else setJudul(data.title);
-  }
-
   return (
-    <div className="w-96 rounded-xl border border-line bg-surface p-2.5 shadow-sm">
+    <div
+      className={cx(
+        'w-96 rounded-xl border bg-surface p-2.5 shadow-sm transition-colors',
+        data.terpilih ? 'border-accent ring-1 ring-accent/40' : 'border-line'
+      )}
+    >
       <Handle type="target" position={Position.Left} />
 
       <div className="mb-2 flex items-start gap-1.5 px-1">
@@ -174,51 +195,38 @@ function SubNode({ data }) {
             <Wrench size={11} />
             Belum dipetakan
           </span>
-        ) : sunting ? (
-          <input
-            className="field !px-1.5 !py-0.5 !text-[0.74rem]"
-            value={judul}
-            autoFocus
-            onChange={(e) => setJudul(e.target.value)}
-            onBlur={simpan}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') simpan();
-              if (e.key === 'Escape') {
-                setJudul(data.title);
-                setSunting(false);
-              }
-            }}
-          />
         ) : (
           <>
             <StatusDot status={status} size={6} className="mt-1" />
             <button
               type="button"
-              onClick={() => setSunting(true)}
-              title="Klik untuk mengubah judul"
-              className="min-w-0 flex-1 text-left text-[0.74rem] leading-snug font-medium hover:text-accent"
+              onClick={data.onSelect}
+              title="Buka dan sunting sub-fitur ini"
+              className="min-w-0 flex-1 text-left text-[0.74rem] font-medium leading-snug hover:text-accent"
             >
               {data.title}
             </button>
             <span className="shrink-0 font-mono text-[0.6rem] tabular-nums text-faint">
               {selesai}/{total}
             </span>
-            <button
-              type="button"
-              onClick={data.onDelete}
-              title="Hapus sub-fitur ini. Task-nya tidak ikut terhapus."
-              className="shrink-0 text-faint transition-colors hover:text-bad"
-            >
-              <X size={11} />
-            </button>
           </>
+        )}
+        {data.onAddTask && (
+          <button
+            type="button"
+            onClick={data.onAddTask}
+            title="Tambah task ke sub-fitur ini"
+            className="shrink-0 rounded border border-line px-1 py-0.5 text-faint transition-colors hover:border-accent hover:text-accent"
+          >
+            <Plus size={10} />
+          </button>
         )}
       </div>
 
       {/* Ringkasan dari model adalah satu-satunya kalimat yang menjelaskan MENGAPA
           sub-fitur ini ada. Tanpanya peta cuma daftar judul pendek, dan justru
           kalimat inilah yang membuat pengguna sadar hasil pecahannya meleset. */}
-      {data.summary && !data.unmapped && !sunting && (
+      {data.summary && !data.unmapped && (
         <p className="mb-2 px-1 text-[0.64rem] leading-snug text-faint line-clamp-2" title={data.summary}>
           {data.summary}
         </p>
@@ -233,12 +241,18 @@ function SubNode({ data }) {
             >
               <StatusDot status={it.status} size={5} />
               <span className="font-mono text-[0.6rem] font-semibold text-accent">{it.code}</span>
-              <span
-                className={cx('min-w-0 flex-1 truncate', it.status === 'done' && 'text-muted line-through')}
-                title={it.label}
+              <button
+                type="button"
+                onClick={() => data.onSelectTask?.(it.key)}
+                disabled={!data.onSelectTask}
+                className={cx(
+                  'min-w-0 flex-1 truncate text-left enabled:hover:text-accent',
+                  it.status === 'done' && 'text-muted line-through'
+                )}
+                title={data.onSelectTask ? `Buka dan sunting: ${it.label}` : it.label}
               >
                 {it.label}
-              </span>
+              </button>
               {/* Terblokir bukan sekadar "belum dikerjakan" — ia belum BOLEH dikerjakan. */}
               {it.blocked?.length > 0 && (
                 <span
@@ -334,7 +348,19 @@ function subHeight(sub, count) {
   );
 }
 
-function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks, onRenameSub, onDeleteSub, onMoveTask, onAddSub }) {
+function buildGraph({
+  plan,
+  features,
+  subfeatures,
+  tasks,
+  terpilih,
+  onOpenFeature,
+  onOpenTasks,
+  onMoveTask,
+  onAddSub,
+  onAddTask,
+  onSelect
+}) {
   // Task yang belum bisa dikerjakan karena dependensinya belum selesai. Roadmap
   // mengurutkan fitur berdasarkan prioritas MUST/SHOULD/LATER, dan itu tidak menjawab
   // pertanyaan yang paling berguna sehari-hari: mana yang sudah boleh dikerjakan
@@ -426,7 +452,9 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
         done: featureTasks.filter((t) => t.status === 'done').length,
         doing: featureTasks.some((t) => t.status === 'doing'),
         total: featureTasks.length,
-        onAddSub: () => onAddSub?.(f)
+        terpilih: terpilih?.kind === 'feature' && terpilih.id === f.id,
+        onAddSub: onAddSub ? () => onAddSub(f) : undefined,
+        onSelect: onSelect ? () => onSelect({ kind: 'feature', id: f.id }) : undefined
       }
     });
     edges.push({ id: `e-root-${f.id}`, source: 'root', target: `f-${f.id}` });
@@ -449,8 +477,10 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
             unmapped: !sf,
             items: daftar.map(asItem),
             pindah,
-            onRename: sf ? (judul) => onRenameSub?.(sf, judul) : undefined,
-            onDelete: sf ? () => onDeleteSub?.(sf) : undefined,
+            terpilih: Boolean(sf) && terpilih?.kind === 'subfeature' && terpilih.id === sf.id,
+            onSelect: sf && onSelect ? () => onSelect({ kind: 'subfeature', id: sf.id }) : undefined,
+            onSelectTask: onSelect ? (taskId) => onSelect({ kind: 'task', id: taskId }) : undefined,
+            onAddTask: onAddTask ? () => onAddTask(f, sf) : undefined,
             onMove: (taskId, subId) => onMoveTask?.(taskId, subId)
           }
         });
@@ -469,7 +499,12 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
         id: `g-${f.id}`,
         type: 'group',
         position: { x: COL_GROUP, y: y + (rowH - h) / 2 },
-        data: { kind: featureTasks.length ? 'task' : 'sub', items, onOpen: () => onOpenFeature(f) }
+        data: {
+          kind: featureTasks.length ? 'task' : 'sub',
+          items,
+          onOpen: () => onOpenFeature(f),
+          onSelectTask: onSelect ? (taskId) => onSelect({ kind: 'task', id: taskId }) : undefined
+        }
       });
       edges.push({
         id: `e-${f.id}-g`,
@@ -507,7 +542,12 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
       id: 'g-orphan',
       type: 'group',
       position: { x: COL_GROUP, y: y + (rowH - h) / 2 },
-      data: { kind: 'task', items, onOpen: onOpenTasks }
+      data: {
+        kind: 'task',
+        items,
+        onOpen: onOpenTasks,
+        onSelectTask: onSelect ? (taskId) => onSelect({ kind: 'task', id: taskId }) : undefined
+      }
     });
     edges.push({
       id: 'e-orphan-g',
@@ -541,12 +581,14 @@ export default function RoadmapFlow({
   features,
   subfeatures,
   tasks,
+  terpilih,
+  panel,
   onOpenFeature,
   onOpenTasks,
-  onRenameSub,
-  onDeleteSub,
   onMoveTask,
-  onAddSub
+  onAddSub,
+  onAddTask,
+  onSelect
 }) {
   const graph = useMemo(
     () =>
@@ -555,14 +597,15 @@ export default function RoadmapFlow({
         features,
         subfeatures,
         tasks,
+        terpilih,
         onOpenFeature,
         onOpenTasks,
-        onRenameSub,
-        onDeleteSub,
         onMoveTask,
-        onAddSub
+        onAddSub,
+        onAddTask,
+        onSelect
       }),
-    [plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks, onRenameSub, onDeleteSub, onMoveTask, onAddSub]
+    [plan, features, subfeatures, tasks, terpilih, onOpenFeature, onOpenTasks, onMoveTask, onAddSub, onAddTask, onSelect]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes);
@@ -596,8 +639,13 @@ export default function RoadmapFlow({
     );
   }
 
+  // 20rem, bukan 14rem: kepala halaman sampai baris tombol roadmap terukur 305px,
+  // sementara 14rem hanya menyisakan 224px — kanvasnya menjulur 81px di bawah tepi
+  // layar. Itu tidak terasa selama isinya cuma gambar, tapi panel sunting punya
+  // tombol Simpan di kakinya, dan tombol yang berada di luar layar sama saja
+  // dengan tidak ada.
   return (
-    <div className="h-[calc(100vh-14rem)] min-h-100 overflow-hidden rounded-xl border border-line">
+    <div className="relative h-[calc(100vh-20rem)] min-h-100 overflow-hidden rounded-xl border border-line">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -623,6 +671,11 @@ export default function RoadmapFlow({
           maskColor="color-mix(in srgb, var(--bg) 70%, transparent)"
         />
       </ReactFlow>
+
+      {/* Panel sunting menumpang di atas kanvas, bukan di bawah halaman: peta ini
+          sudah setinggi beberapa layar, dan panel yang berada di luarnya berarti
+          menggulung menjauh dari node yang sedang disunting. */}
+      {panel}
     </div>
   );
 }

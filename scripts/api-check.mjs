@@ -562,11 +562,51 @@ if (subPlanId) {
     docs.join(', ')
   );
 
+  // --- saran AI untuk satu node ---
+  //
+  // Hanya jalur penolakannya yang diperiksa di sini, karena yang lain memanggil
+  // model sungguhan: pemeriksaan rute harus bisa dijalankan berkali-kali sehari
+  // tanpa menagih siapa pun.
+  const jenisSalah = await biasa('POST', '/api/plan/roadmap/suggest', {
+    planId: subPlanId,
+    kind: 'epik',
+    id: f1id
+  });
+  check('saran menolak jenis node yang tidak dikenal', jenisSalah.status === 400, `status ${jenisSalah.status}`);
+
+  const tanpaId = await biasa('POST', '/api/plan/roadmap/suggest', { planId: subPlanId, kind: 'feature' });
+  check('saran menolak permintaan tanpa node', tanpaId.status === 400, `status ${tanpaId.status}`);
+
+  const nodeHantu = await biasa('POST', '/api/plan/roadmap/suggest', {
+    planId: subPlanId,
+    kind: 'task',
+    id: 'tidak-ada'
+  });
+  check('saran menolak node yang tidak ada', nodeHantu.status === 404, `status ${nodeHantu.status}`);
+
   // Menghapus sub-fitur tidak boleh ikut menghapus pekerjaannya.
   const hapus = await biasa('DELETE', `/api/plan/subfeatures/${s1id}`);
   check('sub-fitur bisa dihapus', hapus.status === 200, `status ${hapus.status}`);
   const sisa = (hapus.data?.tasks || []).find((t) => t.id === t1id);
   check('task-nya selamat, cuma lepas kaitan', Boolean(sisa) && !sisa.subfeatureId, JSON.stringify(sisa || {}).slice(0, 120));
+
+  // Kolom feature_id memakai ON DELETE CASCADE. Sebelum dilepas lebih dulu,
+  // menghapus satu fitur ikut melenyapkan seluruh task-nya — terbukti termasuk
+  // yang statusnya sudah done, tanpa sepatah peringatan pun.
+  await biasa('PATCH', `/api/plan/tasks/${t1id}`, { status: 'done' });
+  const buang = await biasa('DELETE', `/api/plan/features/${f1id}`);
+  check('fitur bisa dihapus', buang.status === 200, `status ${buang.status}`);
+
+  const setelahnya = (await biasa('GET', `/api/plan/tasks/list?planId=${subPlanId}`)).data?.tasks || [];
+  const selamat = setelahnya.find((t) => t.id === t1id);
+  check(
+    'hapus fitur tidak ikut menghapus task yang sudah selesai',
+    Boolean(selamat) && selamat.status === 'done' && !selamat.featureId,
+    `tersisa ${setelahnya.length} task: ${JSON.stringify(selamat || null)}`.slice(0, 160)
+  );
+
+  const kosongkan = await biasa('PATCH', `/api/plan/tasks/${t1id}`, { title: '  ' });
+  check('judul task kosong ditolak, bukan disimpan', kosongkan.status === 400, `status ${kosongkan.status}`);
 
   const orangLain = session();
   await orangLain('POST', '/api/auth/signup', {
@@ -583,6 +623,85 @@ if (subPlanId) {
   }
 
   await biasa('DELETE', `/api/plans/${subPlanId}`);
+}
+
+/* -------------------------------------------- urai ulang fitur dari PRD */
+
+head('urai ulang fitur tanpa membuang pekerjaan');
+
+// "Urai fitur dari PRD" menulis ulang SELURUH baris fitur. Karena tasks.feature_id
+// memakai ON DELETE CASCADE, versi lama ikut menghapus seluruh task plan itu —
+// satu tombol, dan semua pekerjaan beserta statusnya hilang. Blok ini menjaga
+// supaya perbaikannya tidak diam-diam hilang lagi di kemudian hari.
+const ulangPlan = await biasa('POST', '/api/plans', {
+  name: `Urai ulang ${stamp}`,
+  idea: 'Plan untuk memeriksa urai ulang fitur. Tahapnya tidak dijalankan.',
+  interviewMode: 'esai'
+});
+const ulangId = ulangPlan.data?.plan?.id;
+check('plan untuk uji urai ulang dibuat', Boolean(ulangId), JSON.stringify(ulangPlan.data).slice(0, 120));
+
+if (ulangId) {
+  const PRD = [
+    '## Fitur',
+    '',
+    '### Catat pesanan',
+    '',
+    '- **Prioritas:** MUST',
+    '- **Kemampuan konkret:**',
+    '  - Kasir menambah item ke keranjang',
+    '',
+    '### Kelola stok',
+    '',
+    '- **Prioritas:** SHOULD',
+    '- **Kemampuan konkret:**',
+    '  - Kasir menyesuaikan stok bahan',
+    ''
+  ].join('\n');
+
+  await biasa('PUT', `/api/plans/${ulangId}/doc`, { path: 'docs/02-prd.md', content: PRD });
+
+  const urai1 = await biasa('POST', '/api/plan/features/generate', { planId: ulangId });
+  const fitur1 = urai1.data?.features || [];
+  check('fitur terurai dari PRD', fitur1.length === 2, `dapat ${fitur1.length}`);
+
+  const fCatat = fitur1.find((f) => f.title === 'Catat pesanan');
+  const sub = await biasa('POST', '/api/plan/subfeatures/create', {
+    featureId: fCatat?.id,
+    title: 'Pilih item dari menu'
+  });
+  const subId = sub.data?.subfeature?.id;
+
+  const tugas = await biasa('POST', '/api/plan/tasks/create', {
+    planId: ulangId,
+    featureId: fCatat?.id,
+    code: 'T-01',
+    title: 'Layar menu'
+  });
+  const tugasId = tugas.data?.task?.id;
+  await biasa('POST', `/api/plan/tasks/${tugasId}/subfeature`, { subfeatureId: subId });
+  await biasa('PATCH', `/api/plan/tasks/${tugasId}`, { status: 'done' });
+
+  const urai2 = await biasa('POST', '/api/plan/features/generate', { planId: ulangId });
+  check('urai ulang tetap menghasilkan dua fitur', (urai2.data?.features || []).length === 2);
+
+  const sesudah = (await biasa('GET', `/api/plan/tasks/list?planId=${ulangId}`)).data?.tasks || [];
+  const hidup = sesudah.find((t) => t.code === 'T-01');
+  check('task selamat dari urai ulang', Boolean(hidup), `tersisa ${sesudah.length} task`);
+  check('statusnya tidak ikut hilang', hidup?.status === 'done', `status ${hidup?.status}`);
+
+  // Kaitan disambung lewat judul fitur yang sama, bukan lewat id — id-nya memang
+  // sudah berganti. Kalau penyambungannya gagal, task tetap hidup tapi jatuh jadi
+  // pekerjaan lintas fitur, dan roadmap kehilangan bentuknya.
+  const fitur2 = (await biasa('GET', `/api/plan/features/list?planId=${ulangId}`)).data || {};
+  const fBaru = (fitur2.features || []).find((f) => f.title === 'Catat pesanan');
+  check('task tersambung kembali ke fiturnya', hidup?.featureId === fBaru?.id, `feature ${hidup?.featureId}`);
+
+  const subBaru = (fitur2.subfeatures || []).find((s) => s.title === 'Pilih item dari menu');
+  check('sub-fitur ikut selamat', Boolean(subBaru), `ada ${(fitur2.subfeatures || []).length} sub-fitur`);
+  check('task tersambung kembali ke sub-fiturnya', hidup?.subfeatureId === subBaru?.id, `sub ${hidup?.subfeatureId}`);
+
+  await biasa('DELETE', `/api/plans/${ulangId}`);
 }
 
 /* ------------------------------------------------------------ kembalikan */

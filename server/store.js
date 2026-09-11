@@ -270,10 +270,64 @@ export function insertFeature(planId, { title, summary = '', priority = 'MUST', 
   return featureById(planId, id);
 }
 
+/** Kunci pembanding judul fitur: beda huruf besar dan tanda baca tidak dihitung. */
+const kunciJudul = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/**
+ * Tulis ulang seluruh fitur dari PRD, tanpa membuang pekerjaan yang menempel padanya.
+ *
+ * tasks.feature_id memakai ON DELETE CASCADE, jadi `DELETE FROM features` yang polos
+ * ikut MENGHAPUS seluruh task — termasuk yang statusnya sudah done. Itu bukan dugaan:
+ * sebuah task berstatus done terbukti lenyap tanpa sepatah peringatan pun ketika satu
+ * fitur dihapus. Jadi kaitannya dilepas dulu, lalu disambung kembali lewat judul fitur
+ * yang sama. Task yang fiturnya memang sudah tidak ada di PRD tetap hidup sebagai
+ * pekerjaan lintas fitur, dan bisa dipetakan ulang lewat Roadmap.
+ *
+ * Sub-fitur ikut diselamatkan dengan cara yang sama, berikut kaitan task-nya — kalau
+ * tidak, satu kali "urai ulang fitur" menghapus seluruh hasil pemecahan.
+ */
 export function replaceFeatures(planId, items) {
   return tx(() => {
+    const kunciFitur = new Map(featuresOf(planId).map((f) => [f.id, kunciJudul(f.title)]));
+
+    const tautanTask = new Map();
+    for (const t of all('SELECT id, feature_id FROM tasks WHERE plan_id = ? AND feature_id IS NOT NULL', planId)) {
+      if (kunciFitur.has(t.feature_id)) tautanTask.set(t.id, kunciFitur.get(t.feature_id));
+    }
+
+    const subLama = new Map(); // kunci judul fitur -> daftar sub-fitur berikut kode task-nya
+    for (const [featureId, kunci] of kunciFitur) {
+      const daftar = subfeaturesOf(featureId).map((s) => ({
+        title: s.title,
+        summary: s.summary,
+        tasks: all('SELECT code FROM tasks WHERE subfeature_id = ?', s.id).map((t) => t.code)
+      }));
+      if (daftar.length) subLama.set(kunci, daftar);
+    }
+
+    run('UPDATE tasks SET feature_id = NULL WHERE plan_id = ?', planId);
     run('DELETE FROM features WHERE plan_id = ?', planId);
-    items.forEach((f, i) => insertFeature(planId, { ...f, position: i }));
+
+    const baru = items.map((f, i) => insertFeature(planId, { ...f, position: i }));
+    const idBaru = new Map(baru.map((f) => [kunciJudul(f.title), f.id]));
+
+    for (const [taskId, kunci] of tautanTask) {
+      const id = idBaru.get(kunci);
+      if (id) run('UPDATE tasks SET feature_id = ? WHERE id = ?', id, taskId);
+    }
+
+    // Dijalankan setelah task tersambung kembali: replaceSubfeatures mencari task
+    // lewat feature_id, jadi urutannya menentukan apakah kaitannya ikut pulih.
+    for (const [kunci, daftar] of subLama) {
+      const id = idBaru.get(kunci);
+      if (id) replaceSubfeatures(id, daftar);
+    }
+
+    syncBreakdownDoc(planId);
     return featuresOf(planId);
   });
 }
@@ -281,6 +335,7 @@ export function replaceFeatures(planId, items) {
 export function updateFeature(planId, id, patch) {
   const f = featureById(planId, id);
   if (!f) throw notFound('Fitur tidak ditemukan');
+  if ('title' in patch && !String(patch.title ?? '').trim()) throw badRequest('Judul fitur masih kosong');
   run(
     `UPDATE features SET title = COALESCE(?, title), summary = COALESCE(?, summary),
       priority = COALESCE(?, priority), status = COALESCE(?, status),
@@ -297,11 +352,25 @@ export function updateFeature(planId, id, patch) {
     id,
     planId
   );
+  // Judul, ringkasan, dan prioritas fitur semuanya muncul di docs/08-rincian.md.
+  syncBreakdownDoc(planId);
   return featureById(planId, id);
 }
 
+/**
+ * Hapus satu fitur tanpa ikut menghapus pekerjaannya.
+ *
+ * Lihat keterangan di replaceFeatures: cascade di kolom feature_id akan melenyapkan
+ * seluruh task milik fitur ini, termasuk yang sudah selesai. Task-nya dilepaskan
+ * dulu supaya ia turun jadi pekerjaan lintas fitur — terlihat, dan bisa dipetakan
+ * ulang. Sub-fitur memang ikut hilang: ia cuma pengelompok, dan bisa dibuat lagi.
+ */
 export function deleteFeature(planId, id) {
-  run('DELETE FROM features WHERE id = ? AND plan_id = ?', id, planId);
+  return tx(() => {
+    run('UPDATE tasks SET feature_id = NULL WHERE feature_id = ? AND plan_id = ?', id, planId);
+    run('DELETE FROM features WHERE id = ? AND plan_id = ?', id, planId);
+    syncBreakdownDoc(planId);
+  });
 }
 
 /* ------------------------------------------------------------ sub-fitur */
@@ -551,12 +620,16 @@ export function updateTask(planId, id, patch) {
   const existing = taskById(planId, id);
   if (!existing) throw notFound('Task tidak ditemukan');
   if (patch.status && !isTaskStatus(patch.status)) throw badRequest(`Status "${patch.status}" tidak dikenal`);
+  // Judul kosong lolos lewat COALESCE dan menghasilkan task tanpa nama yang tidak
+  // bisa dikenali lagi di papan mana pun. Ditolak, bukan diterima lalu disesali.
+  if ('title' in patch && !String(patch.title ?? '').trim()) throw badRequest('Judul task masih kosong');
 
   run(
     `UPDATE tasks SET title = COALESCE(?, title), description = COALESCE(?, description),
        status = COALESCE(?, status), note = COALESCE(?, note), position = COALESCE(?, position),
        feature_id = COALESCE(?, feature_id),
        files_json = COALESCE(?, files_json), deps_json = COALESCE(?, deps_json),
+       verify = COALESCE(?, verify),
        acceptance_json = COALESCE(?, acceptance_json), updated_at = ?
      WHERE id = ? AND plan_id = ?`,
     patch.title ?? null,
@@ -567,6 +640,7 @@ export function updateTask(planId, id, patch) {
     patch.featureId ?? null,
     patch.files ? JSON.stringify(patch.files) : null,
     patch.deps ? JSON.stringify(patch.deps) : null,
+    patch.verify ?? null,
     patch.acceptance ? JSON.stringify(patch.acceptance) : null,
     nowIso(),
     id,
@@ -581,7 +655,7 @@ export function updateTask(planId, id, patch) {
   // menyusul setiap perubahan yang terlihat di sana — bukan hanya waktu task
   // dibangkitkan ulang. Tanpa ini, mengganti judul satu task lewat papan membuat
   // berkas yang justru dibaca coding agent menyebut judul yang sudah tidak ada.
-  if (patch.status || patch.title || patch.featureId || patch.deps || patch.files || patch.acceptance) {
+  if (patch.status || patch.title || patch.featureId || patch.deps || patch.files || patch.acceptance || patch.verify) {
     syncBreakdownDoc(planId);
   }
   touchPlan(planId);

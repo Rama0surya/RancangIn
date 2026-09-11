@@ -17,6 +17,7 @@ import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/
 import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSummary } from '../server/pipeline/repo.js';
 import { impactOf, impactSummary, normalizeEntry, releasable, isApplied, URUTAN } from '../server/pipeline/change.js';
 import { buildBreakdown, buildTaskIndex, urutanAman } from '../server/pipeline/breakdown.js';
+import { buildSuggestPrompt, nodeSebagaiTeks, normalizeSuggestion, ringkasPerubahan } from '../server/pipeline/suggest.js';
 
 let pass = 0;
 let fail = 0;
@@ -1181,6 +1182,156 @@ await check('dependensi ke task yang tidak ada diabaikan', () => {
 });
 
 await check('daftar kosong menghasilkan urutan kosong', () => eq(urutanAman([]), []));
+
+/* -------------------------------------------------- pipeline/suggest.js */
+
+// Saran AI untuk satu node roadmap. Yang diuji di sini bukan mutu sarannya —
+// itu urusan model — melainkan dua hal yang kalau salah membuat saran berbahaya:
+// prompt yang membocorkan node lain, dan jawaban model yang diterima mentah.
+
+head('prompt saran node');
+
+const NODE_TASK = {
+  title: 'Halaman /masuk',
+  description: 'Form satu kolom.',
+  verify: 'npm test',
+  files: ['web/masuk.jsx'],
+  deps: ['T-01'],
+  acceptance: ['Tombol nonaktif selagi mengirim']
+};
+
+await check('jenis node yang tidak dikenal ditolak', () => {
+  try {
+    buildSuggestPrompt({ kind: 'epik', node: {} });
+    return 'tidak melempar';
+  } catch (err) {
+    return /tidak dikenal/.test(err.message) ? true : err.message;
+  }
+});
+
+await check('prompt menyebut jenis node yang sedang dirapikan', () => {
+  const { system } = buildSuggestPrompt({ kind: 'subfeature', node: { title: 'A' } });
+  return /sub-fitur/.test(system) ? true : system.slice(0, 120);
+});
+
+await check('mode menentukan arahan yang dikirim', () => {
+  const a = buildSuggestPrompt({ kind: 'feature', mode: 'sederhanakan', node: {} }).system;
+  const b = buildSuggestPrompt({ kind: 'feature', mode: 'perjelas', node: {} }).system;
+  return /Pendekkan/.test(a) && /bisa diverifikasi/.test(b) && a !== b ? true : 'arahan tidak berbeda';
+});
+
+// Mode yang tidak dikenal jatuh ke bawaan, bukan melempar: nama mode datang dari
+// klien, dan menolak seluruh permintaan karena satu string asing tidak menolong.
+await check('mode asing jatuh ke bawaan, tidak melempar', () => {
+  const { system } = buildSuggestPrompt({ kind: 'feature', mode: 'ngawur', node: {} });
+  return /Pendekkan/.test(system) ? true : system.slice(0, 120);
+});
+
+await check('seluruh field node ikut dikirim, termasuk yang berupa daftar', () => {
+  const teks = nodeSebagaiTeks('task', NODE_TASK);
+  return /title: Halaman/.test(teks) && /- web\/masuk.jsx/.test(teks) && /verify: npm test/.test(teks)
+    ? true
+    : teks;
+});
+
+await check('field kosong disebut kosong, bukan dihilangkan', () =>
+  /description: \(kosong\)/.test(nodeSebagaiTeks('task', { title: 'A' })) ? true : nodeSebagaiTeks('task', { title: 'A' }));
+
+await check('judul tetangga ikut supaya saran tidak tumpang tindih', () => {
+  const { user } = buildSuggestPrompt({ kind: 'subfeature', node: { title: 'A' }, saudara: ['Sudah ada di B'] });
+  return /Sudah ada di B/.test(user) ? true : user.slice(0, 200);
+});
+
+// Node yang dikirim hanya SATU. Kalau seluruh isi plan ikut, model mulai
+// menyarankan perubahan untuk node yang tidak sedang dilihat siapa pun.
+await check('konteks panjang dipangkas, bukan dikirim utuh', () => {
+  const { user } = buildSuggestPrompt({ kind: 'feature', node: {}, brief: 'x'.repeat(9000) });
+  return user.length < 3000 ? true : `panjang ${user.length}`;
+});
+
+await check('instruksi bebas dari pengguna ikut terkirim', () => {
+  const { user } = buildSuggestPrompt({ kind: 'task', mode: 'bebas', instruksi: 'Pakai bahasa Inggris', node: {} });
+  return /Pakai bahasa Inggris/.test(user) ? true : user.slice(-200);
+});
+
+head('membersihkan jawaban model');
+
+await check('markdown dari model dibuang', () => {
+  const { saran } = normalizeSuggestion('feature', { title: '**Fitur A**', summary: 'Pakai `kode`' });
+  return saran.title === 'Fitur A' && saran.summary === 'Pakai kode' ? true : JSON.stringify(saran);
+});
+
+await check('field di luar bentuk node diabaikan', () => {
+  const { saran } = normalizeSuggestion('subfeature', { title: 'A', priority: 'MUST', status: 'done' });
+  return eq(Object.keys(saran), ['title']);
+});
+
+await check('prioritas yang tidak dikenal ditolak dan dilaporkan', () => {
+  const { saran, dibuang } = normalizeSuggestion('feature', { priority: 'PENTING BANGET' });
+  return !('priority' in saran) && dibuang.length === 1 ? true : JSON.stringify({ saran, dibuang });
+});
+
+await check('prioritas yang sah diterima apa adanya', () =>
+  normalizeSuggestion('feature', { priority: 'should' }).saran.priority === 'SHOULD' ? true : 'tidak diterima');
+
+// Dependensi karangan adalah cara paling senyap sebuah saran merusak plan: ia
+// tampak benar di formulir, dan baru terasa waktu urutan pengerjaan dihitung.
+await check('kode dependensi yang tidak ada ditolak', () => {
+  const { saran, dibuang } = normalizeSuggestion(
+    'task',
+    { deps: ['T-01', 'T-99'] },
+    { kodeSah: new Set(['T-01', 'T-02']) }
+  );
+  return eq(saran.deps, ['T-01']) === true && /T-99/.test(dibuang.join(' ')) ? true : JSON.stringify({ saran, dibuang });
+});
+
+await check('task tidak boleh bergantung pada dirinya sendiri', () => {
+  const { saran, dibuang } = normalizeSuggestion(
+    'task',
+    { deps: ['T-05'] },
+    { kodeSah: new Set(['T-05']), kodeSendiri: 'T-05' }
+  );
+  return eq(saran.deps, []) === true && /sendiri/.test(dibuang.join(' ')) ? true : JSON.stringify({ saran, dibuang });
+});
+
+await check('dependensi ganda dijadikan satu', () => {
+  const { saran } = normalizeSuggestion('task', { deps: ['T-01', 't-01'] }, { kodeSah: new Set(['T-01']) });
+  return eq(saran.deps, ['T-01']);
+});
+
+await check('daftar yang dikirim sebagai teks berbaris tetap terbaca', () => {
+  const { saran } = normalizeSuggestion('task', { acceptance: '- satu\n- dua' });
+  return eq(saran.acceptance, ['satu', 'dua']);
+});
+
+await check('jawaban yang bukan objek tidak menjatuhkan apa pun', () => {
+  const { saran, alasan } = normalizeSuggestion('task', ['bukan objek']);
+  return eq(Object.keys(saran), []) === true && alasan === '' ? true : JSON.stringify({ saran, alasan });
+});
+
+await check('alasan model ikut terbawa', () =>
+  normalizeSuggestion('feature', { alasan: 'Dipendekkan.' }).alasan === 'Dipendekkan.' ? true : 'hilang');
+
+head('menyebut apa yang berubah');
+
+// Model yang menjawab "sudah baik" dan mengembalikan isi yang sama harus terlihat
+// sebagai "tidak ada usulan", bukan sebagai saran yang menunggu disetujui.
+await check('isi yang sama persis berarti tidak ada perubahan', () =>
+  eq(ringkasPerubahan('task', NODE_TASK, { ...NODE_TASK }), []));
+
+await check('field yang berubah disebut satu per satu', () =>
+  eq(ringkasPerubahan('feature', { title: 'A', summary: 'B' }, { title: 'C', summary: 'B' }), ['title']));
+
+await check('perubahan isi daftar ikut terhitung', () =>
+  eq(ringkasPerubahan('task', { files: ['a'] }, { files: ['a', 'b'] }), ['files']));
+
+// Field yang tidak dikirim model bukan berarti dikosongkan — itu beda antara
+// "tidak diubah" dan "dihapus", dan menyamakannya menghapus isi diam-diam.
+await check('field yang tidak disarankan tidak dihitung berubah', () =>
+  eq(ringkasPerubahan('feature', { title: 'A', summary: 'B' }, { title: 'A' }), []));
+
+await check('spasi di ujung tidak dihitung sebagai perubahan', () =>
+  eq(ringkasPerubahan('feature', { title: 'A' }, { title: ' A ' }), []));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

@@ -14,6 +14,7 @@ import {
   Loader2,
   MessageSquare,
   Paperclip,
+  Plus,
   Trash2
 } from 'lucide-react';
 import { get, post, patch, del, streamPost } from '../lib/api.js';
@@ -26,6 +27,7 @@ import DocsPane from '../components/DocsPane.jsx';
 import FeaturesPane from '../components/FeaturesPane.jsx';
 import KanbanBoard from '../components/KanbanBoard.jsx';
 import RoadmapFlow from '../components/RoadmapFlow.jsx';
+import NodeInspector from '../components/NodeInspector.jsx';
 import ContextPane from '../components/ContextPane.jsx';
 import ChatPane from '../components/ChatPane.jsx';
 
@@ -38,6 +40,12 @@ const VIEWS = [
   { id: 'konteks', label: 'Konteks', icon: Paperclip },
   { id: 'chat', label: 'Chat', icon: MessageSquare }
 ];
+
+const RUTE_NODE = {
+  feature: (id) => `/api/plan/features/${id}`,
+  subfeature: (id) => `/api/plan/subfeatures/${id}`,
+  task: (id) => `/api/plan/tasks/${id}`
+};
 
 export default function PlanDetail() {
   const { planId, view } = useParams();
@@ -117,15 +125,33 @@ export default function PlanDetail() {
     [plan]
   );
 
-  /* ------------------------------------------------ sub-fitur di roadmap */
+  /* ---------------------------------------------- menyunting node roadmap */
 
   // Roadmap jadi tempat memetakan fitur, bukan cuma melihat hasilnya. Semua
   // penangan di bawah menyegarkan papan supaya gambar dan dokumen rincian yang
   // ikut tersusun ulang di server selalu sejalan dengan yang tampil.
-  const renameSub = useCallback(
-    async (sub, title) => {
+  const [pilih, setPilih] = useState(null); // { kind, id } node yang sedang dibuka
+
+  const selectNode = useCallback((sel) => setPilih(sel), []);
+
+  const saveNode = useCallback(
+    async (node, isi) => {
       try {
-        await patch(`/api/plan/subfeatures/${sub.id}`, { title });
+        await patch(RUTE_NODE[node.kind](node.id), isi);
+        refreshBoard();
+        toast.success('Tersimpan');
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [refreshBoard]
+  );
+
+  const deleteNode = useCallback(
+    async (node) => {
+      try {
+        await del(RUTE_NODE[node.kind](node.id));
+        setPilih(null);
         refreshBoard();
       } catch (err) {
         toast.error(err.message);
@@ -134,31 +160,65 @@ export default function PlanDetail() {
     [refreshBoard]
   );
 
-  const deleteSub = useCallback(
-    async (sub) => {
-      if (!confirm(`Hapus sub-fitur "${sub.title}"? Task yang ada di dalamnya tidak ikut terhapus — ia cuma kembali jadi belum dipetakan.`)) return;
+  /**
+   * Minta saran model untuk satu node.
+   *
+   * Jawabannya dikembalikan apa adanya ke panel, TIDAK disimpan. Pengguna yang
+   * memutuskan field mana yang dipakai, dan masih bisa menyuntingnya lebih dulu.
+   */
+  const suggestNode = useCallback(
+    async (node, { mode, instruksi }) => {
       try {
-        await del(`/api/plan/subfeatures/${sub.id}`);
-        refreshBoard();
+        return await post('/api/plan/roadmap/suggest', { planId, kind: node.kind, id: node.id, mode, instruksi });
       } catch (err) {
         toast.error(err.message);
+        return null;
       }
     },
-    [refreshBoard]
+    [planId]
   );
+
+  // Node baru dibuat dengan judul sementara lalu LANGSUNG dibuka panelnya, bukan
+  // lewat window.prompt: judul saja hampir tidak pernah cukup, dan prompt() tidak
+  // memberi tempat untuk ringkasan, prioritas, atau kriteria penerimaan.
+  const addFeature = useCallback(async () => {
+    try {
+      const { feature } = await post('/api/plan/features/create', { planId, title: 'Fitur baru', priority: 'SHOULD' });
+      refreshBoard();
+      setPilih({ kind: 'feature', id: feature.id });
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }, [planId, refreshBoard]);
 
   const addSub = useCallback(
     async (feature) => {
-      const title = prompt(`Sub-fitur baru untuk "${feature.title}":`);
-      if (!title?.trim()) return;
       try {
-        await post('/api/plan/subfeatures/create', { featureId: feature.id, title: title.trim() });
+        const { subfeature } = await post('/api/plan/subfeatures/create', {
+          featureId: feature.id,
+          title: 'Sub-fitur baru'
+        });
         refreshBoard();
+        setPilih({ kind: 'subfeature', id: subfeature.id });
       } catch (err) {
         toast.error(err.message);
       }
     },
     [refreshBoard]
+  );
+
+  const addTask = useCallback(
+    async (feature, sub) => {
+      try {
+        const { task } = await post('/api/plan/tasks/create', { planId, featureId: feature?.id, title: 'Task baru' });
+        if (sub) await post(`/api/plan/tasks/${task.id}/subfeature`, { subfeatureId: sub.id });
+        refreshBoard();
+        setPilih({ kind: 'task', id: task.id });
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [planId, refreshBoard]
   );
 
   const moveTask = useCallback(
@@ -172,6 +232,77 @@ export default function PlanDetail() {
     },
     [refreshBoard]
   );
+
+  /**
+   * Node yang sedang dibuka, dirakit dari papan.
+   *
+   * Sengaja diturunkan dari data papan, bukan disalin ke state saat diklik: papan
+   * ikut bergerak dari SSE dan dari penyimpanan sendiri, dan salinan yang membeku
+   * membuat panel menampilkan isi yang sudah bukan isi yang sebenarnya.
+   */
+  const nodeTerpilih = useMemo(() => {
+    if (!pilih) return null;
+    const { kind, id } = pilih;
+
+    if (kind === 'feature') {
+      const f = board.features.find((x) => x.id === id);
+      if (!f) return null;
+      const milik = board.tasks.filter((t) => t.featureId === id);
+      const sub = board.subfeatures.filter((sf) => sf.feature_id === id);
+      return {
+        kind,
+        id,
+        data: f,
+        jalur: plan?.name,
+        peringatanHapus: `${milik.length} task di dalamnya TIDAK ikut terhapus — semuanya turun jadi pekerjaan lintas fitur dan bisa dipetakan ulang. ${sub.length} sub-fitur ikut hilang.`
+      };
+    }
+
+    if (kind === 'subfeature') {
+      const sf = board.subfeatures.find((x) => x.id === id);
+      if (!sf) return null;
+      const f = board.features.find((x) => x.id === sf.feature_id);
+      const milik = board.tasks.filter((t) => t.subfeatureId === id);
+      return {
+        kind,
+        id,
+        data: sf,
+        jalur: f?.title,
+        peringatanHapus: `${milik.length} task di dalamnya tidak ikut terhapus — semuanya kembali jadi belum dipetakan.`
+      };
+    }
+
+    const t = board.tasks.find((x) => x.id === id);
+    if (!t) return null;
+    const f = board.features.find((x) => x.id === t.featureId);
+    const sf = board.subfeatures.find((x) => x.id === t.subfeatureId);
+    const bergantung = board.tasks.filter((x) => (x.deps || []).includes(t.code)).map((x) => x.code);
+    return {
+      kind,
+      id,
+      data: t,
+      jalur: [f?.title, sf?.title].filter(Boolean).join(' → ') || 'Pekerjaan lintas fitur',
+      peringatanHapus: bergantung.length
+        ? `${bergantung.join(', ')} menyebut ${t.code} sebagai dependensi. Rujukan itu akan menggantung.`
+        : `${t.code} hilang dari plan dan dari docs/tasks.json.`
+    };
+  }, [pilih, board, plan?.name]);
+
+  /** Tambah anak dari dalam panel: sub-fitur untuk fitur, task untuk sub-fitur. */
+  const addAnak = useCallback(
+    (node) => {
+      if (node.kind === 'feature') return addSub(node.data);
+      const f = board.features.find((x) => x.id === node.data.feature_id);
+      return addTask(f, node.data);
+    },
+    [addSub, addTask, board.features]
+  );
+
+  // Node yang lenyap — dihapus dari tab lain, atau fiturnya dibuang — tidak
+  // boleh meninggalkan panel kosong yang menggantung.
+  useEffect(() => {
+    if (pilih && !nodeTerpilih) setPilih(null);
+  }, [pilih, nodeTerpilih]);
 
   /** Pecah SELURUH fitur sekaligus. Kemajuannya dialirkan supaya tidak menggantung. */
   const [pecah, setPecah] = useState(null);
@@ -410,8 +541,12 @@ export default function PlanDetail() {
                     : 'Menyiapkan…'
                   : 'Pecah semua fitur jadi sub-fitur'}
               </button>
+              <button type="button" className="btn btn-quiet" onClick={addFeature}>
+                <Plus size={14} />
+                Tambah fitur
+              </button>
               <span className="text-xs text-faint">
-                Klik judul sub-fitur untuk mengubahnya · pindahkan task lewat pilihan di barisnya
+                Klik judul node mana pun untuk menyuntingnya · pindahkan task lewat pilihan di barisnya
               </span>
             </div>
 
@@ -420,12 +555,25 @@ export default function PlanDetail() {
               features={board.features}
               subfeatures={board.subfeatures}
               tasks={board.tasks}
+              terpilih={pilih}
               onOpenFeature={() => navigate(`/plans/${planId}/task`)}
               onOpenTasks={() => navigate(`/plans/${planId}/task?tab=kanban`)}
-              onRenameSub={renameSub}
-              onDeleteSub={deleteSub}
               onAddSub={addSub}
+              onAddTask={addTask}
               onMoveTask={moveTask}
+              onSelect={selectNode}
+              panel={
+                nodeTerpilih && (
+                  <NodeInspector
+                    node={nodeTerpilih}
+                    onClose={() => setPilih(null)}
+                    onSave={saveNode}
+                    onDelete={deleteNode}
+                    onSuggest={suggestNode}
+                    onAddChild={nodeTerpilih.kind === 'task' ? undefined : addAnak}
+                  />
+                )
+              }
             />
           </>
         )}
