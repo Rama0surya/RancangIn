@@ -13,6 +13,9 @@ export const ALLOWED_FILES = [
   'docs/05-kickoff.md',
   'docs/06-design.md',
   'docs/07-lock.md',
+  // Disusun kode dari basis data, bukan ditulis model — lihat breakdown.js.
+  'docs/08-rincian.md',
+  'docs/tasks.json',
   'docs/progress.md',
   'CLAUDE.md',
   'AGENTS.md'

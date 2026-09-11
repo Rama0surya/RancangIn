@@ -6,6 +6,7 @@ import { all, get, run, tx, newId, nowIso, slugify, uniqueSlug } from './db.js';
 import { forbidden, notFound, badRequest } from './lib/http.js';
 import { ensureStages, stageStates } from './pipeline/stages.js';
 import { listDocs, progressFromTasks, writeDoc } from './pipeline/documents.js';
+import { buildBreakdown, buildTaskIndex } from './pipeline/breakdown.js';
 import { repoSummary } from './pipeline/repo.js';
 
 /* ------------------------------------------------------------ workspace */
@@ -315,23 +316,113 @@ export const subfeaturesForPlan = (planId) =>
     planId
   );
 
+export const subfeatureById = (id) => get('SELECT * FROM subfeatures WHERE id = ?', id);
+
+function insertOne(featureId, s, position) {
+  const id = newId();
+  run(
+    `INSERT INTO subfeatures (id, feature_id, title, summary, status, position, created_at)
+     VALUES (?, ?, ?, ?, 'draft', ?, ?)`,
+    id,
+    featureId,
+    String(s.title).slice(0, 200),
+    String(s.summary || ''),
+    position,
+    nowIso()
+  );
+  return id;
+}
+
+/**
+ * Ganti seluruh sub-fitur sebuah fitur, sekaligus kaitkan task ke masing-masing.
+ *
+ * Kaitan task itu yang dulu tidak pernah ada: kolom subfeature_id sudah lama
+ * tersedia, tapi nol dari 33 task pernah terisi. Akibatnya node sub-fitur di
+ * roadmap jadi pulau terputus — tidak menyambung ke pekerjaan mana pun.
+ *
+ * `items[].tasks` berisi KODE task (T-08). Yang tidak dikenal diabaikan diam-diam:
+ * daftarnya datang dari model, dan menolak seluruh hasil karena satu kode salah
+ * ketik lebih merugikan daripada melewatkan satu kaitan.
+ */
 export function replaceSubfeatures(featureId, items) {
   return tx(() => {
+    // ON DELETE SET NULL di kolom subfeature_id membuat kaitan lama ikut lepas.
     run('DELETE FROM subfeatures WHERE feature_id = ?', featureId);
+
+    const f = get('SELECT plan_id FROM features WHERE id = ?', featureId);
+    const kode = new Map(
+      all('SELECT id, code FROM tasks WHERE feature_id = ?', featureId).map((t) => [t.code, t.id])
+    );
+
     items.forEach((s, i) => {
-      run(
-        `INSERT INTO subfeatures (id, feature_id, title, summary, status, position, created_at)
-         VALUES (?, ?, ?, ?, 'draft', ?, ?)`,
-        newId(),
-        featureId,
-        String(s.title).slice(0, 200),
-        String(s.summary || ''),
-        i,
-        nowIso()
-      );
+      const id = insertOne(featureId, s, i);
+      for (const c of Array.isArray(s.tasks) ? s.tasks : []) {
+        const taskId = kode.get(String(c).trim().toUpperCase());
+        if (taskId) run('UPDATE tasks SET subfeature_id = ? WHERE id = ?', id, taskId);
+      }
     });
+
+    if (f?.plan_id) syncBreakdownDoc(f.plan_id);
     return subfeaturesOf(featureId);
   });
+}
+
+export function createSubfeature(featureId, { title, summary = '' }) {
+  if (!String(title || '').trim()) throw badRequest('Judul sub-fitur masih kosong');
+  return tx(() => {
+    const pos = get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM subfeatures WHERE feature_id = ?', featureId).p;
+    const id = insertOne(featureId, { title, summary }, pos);
+    const f = get('SELECT plan_id FROM features WHERE id = ?', featureId);
+    if (f?.plan_id) syncBreakdownDoc(f.plan_id);
+    return subfeatureById(id);
+  });
+}
+
+export function updateSubfeature(id, patch) {
+  const s = subfeatureById(id);
+  if (!s) throw notFound('Sub-fitur tidak ditemukan');
+  return tx(() => {
+    run(
+      `UPDATE subfeatures SET title = COALESCE(?, title), summary = COALESCE(?, summary),
+         position = COALESCE(?, position), status = COALESCE(?, status) WHERE id = ?`,
+      patch.title?.trim() ? String(patch.title).slice(0, 200) : null,
+      patch.summary ?? null,
+      patch.position ?? null,
+      patch.status ?? null,
+      id
+    );
+    const f = get('SELECT plan_id FROM features WHERE id = ?', s.feature_id);
+    if (f?.plan_id) syncBreakdownDoc(f.plan_id);
+    return subfeatureById(id);
+  });
+}
+
+export function deleteSubfeature(id) {
+  const s = subfeatureById(id);
+  if (!s) return;
+  const f = get('SELECT plan_id FROM features WHERE id = ?', s.feature_id);
+  run('DELETE FROM subfeatures WHERE id = ?', id);
+  if (f?.plan_id) syncBreakdownDoc(f.plan_id);
+}
+
+/**
+ * Pindahkan sebuah task ke sub-fitur lain, atau lepaskan dari semuanya.
+ * Sub-fitur tujuan wajib berada di fitur yang sama dengan task-nya — memindahkan
+ * task ke sub-fitur milik fitur lain menghasilkan roadmap yang berbohong.
+ */
+export function assignTaskSubfeature(planId, taskId, subfeatureId) {
+  const t = get('SELECT feature_id FROM tasks WHERE id = ? AND plan_id = ?', taskId, planId);
+  if (!t) throw notFound('Task tidak ditemukan');
+
+  if (subfeatureId) {
+    const s = subfeatureById(subfeatureId);
+    if (!s) throw notFound('Sub-fitur tidak ditemukan');
+    if (s.feature_id !== t.feature_id) throw badRequest('Sub-fitur itu milik fitur yang berbeda');
+  }
+
+  run('UPDATE tasks SET subfeature_id = ?, updated_at = ? WHERE id = ?', subfeatureId || null, nowIso(), taskId);
+  syncBreakdownDoc(planId);
+  return taskById(planId, taskId);
 }
 
 /* ----------------------------------------------------------------- task */
@@ -451,6 +542,7 @@ export function replaceTasks(planId, items) {
       });
     });
     syncProgressDoc(planId);
+    syncBreakdownDoc(planId);
     return tasksOf(planId);
   });
 }
@@ -485,6 +577,13 @@ export function updateTask(planId, id, patch) {
     logTaskEvent(id, 'status', { from: existing.status, to: patch.status, note: patch.note || '', via: patch.via || 'web' });
     syncProgressDoc(planId);
   }
+  // docs/08-rincian.md dan docs/tasks.json ikut ke dalam .zip, jadi keduanya harus
+  // menyusul setiap perubahan yang terlihat di sana — bukan hanya waktu task
+  // dibangkitkan ulang. Tanpa ini, mengganti judul satu task lewat papan membuat
+  // berkas yang justru dibaca coding agent menyebut judul yang sudah tidak ada.
+  if (patch.status || patch.title || patch.featureId || patch.deps || patch.files || patch.acceptance) {
+    syncBreakdownDoc(planId);
+  }
   touchPlan(planId);
   return taskById(planId, id);
 }
@@ -492,6 +591,7 @@ export function updateTask(planId, id, patch) {
 export function deleteTask(planId, id) {
   run('DELETE FROM tasks WHERE id = ? AND plan_id = ?', id, planId);
   syncProgressDoc(planId);
+  syncBreakdownDoc(planId);
 }
 
 export function logTaskEvent(taskId, kind, payload) {
@@ -509,6 +609,29 @@ export const taskEvents = (taskId) =>
   all('SELECT kind, payload_json, created_at FROM task_events WHERE task_id = ? ORDER BY created_at DESC LIMIT 50', taskId).map(
     (e) => ({ kind: e.kind, payload: parseJson(e.payload_json, {}), createdAt: e.created_at })
   );
+
+/**
+ * docs/08-rincian.md dan docs/tasks.json selalu mencerminkan keadaan terbaru.
+ *
+ * Disusun KODE dari basis data, bukan ditulis model — pola yang sama dengan
+ * lock.js. Itu yang membuat isinya tidak bisa melenceng dari yang kamu lihat di
+ * Roadmap, dan yang membuat rincian sub-fitur akhirnya ikut ke dalam .zip.
+ * Sebelum ini, sub-fitur nol kemunculan di dokumen mana pun.
+ */
+export function syncBreakdownDoc(planId) {
+  const fitur = featuresOf(planId);
+  if (!fitur.length) return;
+
+  const sub = subfeaturesForPlan(planId);
+  const task = tasksOf(planId);
+
+  writeDoc(planId, 'docs/08-rincian.md', buildBreakdown({ features: fitur, subfeatures: sub, tasks: task }), {
+    source: 'rincian'
+  });
+  writeDoc(planId, 'docs/tasks.json', buildTaskIndex({ features: fitur, subfeatures: sub, tasks: task }), {
+    source: 'rincian'
+  });
+}
 
 /** progress.md selalu mencerminkan status task terbaru, termasuk yang diubah CLI. */
 export function syncProgressDoc(planId) {

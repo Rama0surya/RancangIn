@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, useNodesState, useEdgesState } from '@xyflow/react';
-import { ChevronRight, FileText, GitBranch, LayoutGrid, ListChecks, Wrench } from 'lucide-react';
+import { ChevronRight, FileText, GitBranch, LayoutGrid, ListChecks, Plus, Wrench, X } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
 import { EmptyState, StatusDot, cx } from './ui.jsx';
 
@@ -51,7 +51,17 @@ function FeatureNode({ data }) {
 
       <div className="flex items-start gap-2">
         <LayoutGrid size={14} className="mt-0.5 shrink-0 text-accent" />
-        <p className="text-[0.82rem] font-semibold leading-snug">{data.label}</p>
+        <p className="min-w-0 flex-1 text-[0.82rem] font-semibold leading-snug">{data.label}</p>
+        {data.onAddSub && (
+          <button
+            type="button"
+            onClick={data.onAddSub}
+            title="Tambah sub-fitur"
+            className="shrink-0 rounded border border-line px-1 py-0.5 text-faint transition-colors hover:border-accent hover:text-accent"
+          >
+            <Plus size={11} />
+          </button>
+        )}
       </div>
 
       <p className="mt-1.5 flex items-center gap-1.5 text-[0.68rem] text-muted">
@@ -131,7 +141,151 @@ function GroupNode({ data }) {
   );
 }
 
-const nodeTypes = { root: RootNode, feature: FeatureNode, group: GroupNode };
+/**
+ * Satu sub-fitur beserta task yang mewujudkannya.
+ *
+ * Statusnya DITURUNKAN dari task, tidak dibaca dari kolom status sub-fitur.
+ * Kolom itu ditulis sekali bernilai 'draft' saat dibuat dan tidak pernah diubah
+ * apa pun — membacanya pernah membuat fitur dengan 11 dari 11 task selesai
+ * tampil serba "todo", bertentangan dengan badge di node induknya sendiri.
+ */
+function SubNode({ data }) {
+  const [sunting, setSunting] = useState(false);
+  const [judul, setJudul] = useState(data.title);
+
+  const selesai = data.items.filter((t) => t.status === 'done').length;
+  const total = data.items.length;
+  const status = !total ? 'todo' : selesai === total ? 'done' : data.items.some((t) => t.status === 'doing') ? 'doing' : 'todo';
+
+  function simpan() {
+    const bersih = judul.trim();
+    setSunting(false);
+    if (bersih && bersih !== data.title) data.onRename?.(bersih);
+    else setJudul(data.title);
+  }
+
+  return (
+    <div className="w-96 rounded-xl border border-line bg-surface p-2.5 shadow-sm">
+      <Handle type="target" position={Position.Left} />
+
+      <div className="mb-2 flex items-start gap-1.5 px-1">
+        {data.unmapped ? (
+          <span className="eyebrow flex items-center gap-1.5 text-warn">
+            <Wrench size={11} />
+            Belum dipetakan
+          </span>
+        ) : sunting ? (
+          <input
+            className="field !px-1.5 !py-0.5 !text-[0.74rem]"
+            value={judul}
+            autoFocus
+            onChange={(e) => setJudul(e.target.value)}
+            onBlur={simpan}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') simpan();
+              if (e.key === 'Escape') {
+                setJudul(data.title);
+                setSunting(false);
+              }
+            }}
+          />
+        ) : (
+          <>
+            <StatusDot status={status} size={6} className="mt-1" />
+            <button
+              type="button"
+              onClick={() => setSunting(true)}
+              title="Klik untuk mengubah judul"
+              className="min-w-0 flex-1 text-left text-[0.74rem] leading-snug font-medium hover:text-accent"
+            >
+              {data.title}
+            </button>
+            <span className="shrink-0 font-mono text-[0.6rem] tabular-nums text-faint">
+              {selesai}/{total}
+            </span>
+            <button
+              type="button"
+              onClick={data.onDelete}
+              title="Hapus sub-fitur ini. Task-nya tidak ikut terhapus."
+              className="shrink-0 text-faint transition-colors hover:text-bad"
+            >
+              <X size={11} />
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Ringkasan dari model adalah satu-satunya kalimat yang menjelaskan MENGAPA
+          sub-fitur ini ada. Tanpanya peta cuma daftar judul pendek, dan justru
+          kalimat inilah yang membuat pengguna sadar hasil pecahannya meleset. */}
+      {data.summary && !data.unmapped && !sunting && (
+        <p className="mb-2 px-1 text-[0.64rem] leading-snug text-faint line-clamp-2" title={data.summary}>
+          {data.summary}
+        </p>
+      )}
+
+      {total ? (
+        <ul className="space-y-1">
+          {data.items.map((it) => (
+            <li
+              key={it.key}
+              className="flex items-center gap-2 rounded-lg border border-line bg-raised px-2 py-1.5 text-[0.7rem] leading-snug"
+            >
+              <StatusDot status={it.status} size={5} />
+              <span className="font-mono text-[0.6rem] font-semibold text-accent">{it.code}</span>
+              <span
+                className={cx('min-w-0 flex-1 truncate', it.status === 'done' && 'text-muted line-through')}
+                title={it.label}
+              >
+                {it.label}
+              </span>
+              {/* Terblokir bukan sekadar "belum dikerjakan" — ia belum BOLEH dikerjakan. */}
+              {it.blocked?.length > 0 && (
+                <span
+                  className="shrink-0 font-mono text-[0.56rem] text-faint"
+                  title={`Menunggu ${it.blocked.join(', ')}`}
+                >
+                  ⟵ {it.blocked.join(' ')}
+                </span>
+              )}
+              {/* Memindahkan task antar sub-fitur inilah yang membuat peta ini
+                  bisa dibentuk, bukan cuma dibaca. Pilihannya dibatasi ke
+                  sub-fitur milik fitur yang sama — task di sub-fitur fitur lain
+                  menghasilkan peta yang berbohong.
+
+                  Pilihan yang sedang aktif diberi label pendek "di sini", bukan
+                  judul sub-fiturnya sendiri: select menampilkan teks pilihan
+                  terpilih, dan judul sepanjang 60 karakter membuat kotaknya
+                  melebar sampai judul task-nya sendiri terdesak jadi nol lebar —
+                  terlihat langsung di tangkapan layar sebelumnya. */}
+              {data.pindah?.length > 0 && (
+                <select
+                  className="w-16 shrink-0 rounded border border-line bg-surface px-1 py-0.5 text-[0.58rem] text-muted"
+                  value={data.unmapped ? '' : data.subId}
+                  onChange={(e) => data.onMove?.(it.key, e.target.value || null)}
+                  title="Pindahkan task ini ke sub-fitur lain"
+                >
+                  <option value="">{data.unmapped ? 'di sini' : 'lepaskan'}</option>
+                  {data.pindah.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.id === data.subId ? 'di sini' : o.title.slice(0, 60)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="px-1 py-2 text-[0.68rem] text-faint">Belum ada task yang dikaitkan ke sini.</p>
+      )}
+
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+
+const nodeTypes = { root: RootNode, feature: FeatureNode, group: GroupNode, sub: SubNode };
 
 /* ------------------------------------------------------------ tata letak */
 
@@ -148,7 +302,39 @@ function groupHeight(count) {
   return CARD_BASE + Math.min(count, PREVIEW) * ITEM_H + (count > PREVIEW ? MORE_H : 0);
 }
 
-function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks }) {
+/**
+ * Tinggi satu kartu sub-fitur.
+ *
+ * Sengaja BUKAN `groupHeight`. Kartu sub-fitur menggambar seluruh task-nya, bukan
+ * tiga teratas, jadi rumus yang berhenti menghitung di butir ketiga meremehkan
+ * tingginya — dan sub-fitur dengan enam task menimpa kartu di bawahnya. Itu
+ * terlihat langsung di tangkapan layar pertama tata letak ini.
+ */
+// Angka-angka ini dikalibrasi dari tinggi yang benar-benar terender di peramban
+// (26 kartu diukur lewat getBoundingClientRect), bukan ditaksir: 37 karakter per
+// baris judul, 16px per baris, 44px per baris task berikut jaraknya. Semuanya
+// dibulatkan ke atas — kelebihan ruang cuma terlihat renggang, kekurangan ruang
+// membuat kartu saling menimpa.
+const SUB_PAD = 30; // padding kartu + jarak bawah judul
+const SUB_TITLE_LINE = 16;
+const SUB_TITLE_CHARS = 54; // karakter per baris judul pada lebar w-96
+const SUB_SUMMARY_H = 38; // ringkasan dipangkas dua baris
+const SUB_ITEM_H = 44;
+const SUB_EMPTY_H = 32;
+const SUB_GAP = 14;
+
+function subHeight(sub, count) {
+  const judul = sub?.title || 'Belum dipetakan';
+  const baris = Math.max(1, Math.ceil(judul.length / SUB_TITLE_CHARS));
+  return (
+    SUB_PAD +
+    baris * SUB_TITLE_LINE +
+    (sub?.summary ? SUB_SUMMARY_H : 0) +
+    (count ? count * SUB_ITEM_H : SUB_EMPTY_H)
+  );
+}
+
+function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks, onRenameSub, onDeleteSub, onMoveTask, onAddSub }) {
   // Task yang belum bisa dikerjakan karena dependensinya belum selesai. Roadmap
   // mengurutkan fitur berdasarkan prioritas MUST/SHOULD/LATER, dan itu tidak menjawab
   // pertanyaan yang paling berguna sehari-hari: mana yang sudah boleh dikerjakan
@@ -193,17 +379,42 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
     //
     // Sub-fitur tetap boleh tampil, tapi sebagai label pengelompok tanpa status —
     // hanya ketika memang belum ada task sama sekali untuk fitur itu.
-    const items = featureTasks.length
-      ? featureTasks.map((t) => ({
-          key: t.id,
-          code: t.code,
-          label: t.title,
-          status: t.status,
-          blocked: blockedBy(t)
-        }))
-      : subs.map((s) => ({ key: s.id, label: s.title }));
+    // Sub-fitur digambar sebagai BARIS TERSENDIRI berisi task masing-masing,
+    // bukan disembunyikan begitu ada task. Versi sebelumnya menyembunyikannya —
+    // dan karena hampir setiap fitur punya task, lapisan sub-fitur praktis tidak
+    // pernah terlihat sama sekali.
+    const pakaiSub = subs.length > 0;
 
-    const rowH = Math.max(FEATURE_H, items.length ? groupHeight(items.length) : 0);
+    const perSub = new Map(subs.map((sf) => [sf.id, []]));
+    const belumDipetakan = [];
+    for (const t of featureTasks) {
+      if (t.subfeatureId && perSub.has(t.subfeatureId)) perSub.get(t.subfeatureId).push(t);
+      else belumDipetakan.push(t);
+    }
+
+    const asItem = (t) => ({
+      key: t.id,
+      code: t.code,
+      label: t.title,
+      status: t.status,
+      blocked: blockedBy(t)
+    });
+
+    const items = featureTasks.length ? featureTasks.map(asItem) : subs.map((sf) => ({ key: sf.id, label: sf.title }));
+
+    // Tinggi baris fitur = tumpukan seluruh node sub-fitur di sebelahnya.
+    const barisSub = pakaiSub
+      ? [
+          ...subs.map((sf) => ({ sf, daftar: perSub.get(sf.id) || [] })),
+          ...(belumDipetakan.length ? [{ sf: null, daftar: belumDipetakan }] : [])
+        ]
+      : [];
+    const tinggiSub = barisSub.map(({ sf, daftar }) => subHeight(sf, daftar.length));
+    const tinggiTumpukan = tinggiSub.reduce((a, b) => a + b + SUB_GAP, 0) - (tinggiSub.length ? SUB_GAP : 0);
+
+    const rowH = pakaiSub
+      ? Math.max(FEATURE_H, tinggiTumpukan)
+      : Math.max(FEATURE_H, items.length ? groupHeight(items.length) : 0);
 
     nodes.push({
       id: `f-${f.id}`,
@@ -214,12 +425,45 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
         phase: PHASE[f.priority] || 3,
         done: featureTasks.filter((t) => t.status === 'done').length,
         doing: featureTasks.some((t) => t.status === 'doing'),
-        total: featureTasks.length
+        total: featureTasks.length,
+        onAddSub: () => onAddSub?.(f)
       }
     });
     edges.push({ id: `e-root-${f.id}`, source: 'root', target: `f-${f.id}` });
 
-    if (items.length) {
+    if (pakaiSub) {
+      const pindah = subs.map((sf) => ({ id: sf.id, title: sf.title }));
+      let sy = y + (rowH - tinggiTumpukan) / 2;
+
+      for (const [i, { sf, daftar }] of barisSub.entries()) {
+        const id = sf ? `s-${sf.id}` : `s-lepas-${f.id}`;
+
+        nodes.push({
+          id,
+          type: 'sub',
+          position: { x: COL_GROUP, y: sy },
+          data: {
+            title: sf?.title || '',
+            summary: sf?.summary || '',
+            subId: sf?.id || '',
+            unmapped: !sf,
+            items: daftar.map(asItem),
+            pindah,
+            onRename: sf ? (judul) => onRenameSub?.(sf, judul) : undefined,
+            onDelete: sf ? () => onDeleteSub?.(sf) : undefined,
+            onMove: (taskId, subId) => onMoveTask?.(taskId, subId)
+          }
+        });
+        edges.push({
+          id: `e-${f.id}-${id}`,
+          source: `f-${f.id}`,
+          target: id,
+          animated: daftar.some((t) => t.status === 'doing')
+        });
+
+        sy += tinggiSub[i] + SUB_GAP;
+      }
+    } else if (items.length) {
       const h = groupHeight(items.length);
       nodes.push({
         id: `g-${f.id}`,
@@ -287,15 +531,38 @@ function buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenT
     }
   });
 
-  return { nodes, edges };
+  return { nodes, edges, tinggi: y };
 }
 
 /* -------------------------------------------------------------- komponen */
 
-export default function RoadmapFlow({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks }) {
+export default function RoadmapFlow({
+  plan,
+  features,
+  subfeatures,
+  tasks,
+  onOpenFeature,
+  onOpenTasks,
+  onRenameSub,
+  onDeleteSub,
+  onMoveTask,
+  onAddSub
+}) {
   const graph = useMemo(
-    () => buildGraph({ plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks }),
-    [plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks]
+    () =>
+      buildGraph({
+        plan,
+        features,
+        subfeatures,
+        tasks,
+        onOpenFeature,
+        onOpenTasks,
+        onRenameSub,
+        onDeleteSub,
+        onMoveTask,
+        onAddSub
+      }),
+    [plan, features, subfeatures, tasks, onOpenFeature, onOpenTasks, onRenameSub, onDeleteSub, onMoveTask, onAddSub]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes);
@@ -310,6 +577,14 @@ export default function RoadmapFlow({ plan, features, subfeatures, tasks, onOpen
     });
     setEdges(graph.edges);
   }, [graph, setNodes, setEdges]);
+
+  // Peta yang sudah dipecah jadi sub-fitur tumbuh ke BAWAH, bukan ke samping.
+  // fitView pada grafik setinggi itu memaksa perbesaran ke batas bawah 0.4: judul
+  // sub-fitur jadi tidak terbaca sementara separuh kanvas kosong melompong — persis
+  // yang terjadi pada tangkapan layar pertama tata letak ini. Jadi peta tinggi
+  // dibuka menempel di kiri-atas pada perbesaran yang terbaca; tombol "fit" bawaan
+  // React Flow tetap ada untuk yang memang ingin melihat keseluruhannya sekaligus.
+  const tinggi = graph.tinggi > 1400;
 
   if (!features.length && !tasks.length) {
     return (
@@ -329,8 +604,9 @@ export default function RoadmapFlow({ plan, features, subfeatures, tasks, onOpen
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         nodeTypes={nodeTypes}
-        fitView
+        fitView={!tinggi}
         fitViewOptions={{ padding: 0.12, minZoom: 0.4, maxZoom: 1 }}
+        defaultViewport={{ x: 24, y: 24, zoom: 0.85 }}
         minZoom={0.2}
         maxZoom={1.5}
         defaultEdgeOptions={{ type: 'bezier' }}

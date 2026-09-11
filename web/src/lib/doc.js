@@ -40,6 +40,8 @@ export const DOC_LABEL = {
   'docs/05-kickoff.md': 'Prompt pembuka',
   'docs/06-design.md': 'Prompt desain UI',
   'docs/07-lock.md': 'Kontrak agent',
+  'docs/08-rincian.md': 'Rincian fitur',
+  'docs/tasks.json': 'Indeks task (mesin)',
   'docs/progress.md': 'Progress',
   'CLAUDE.md': 'Aturan agent',
   'AGENTS.md': 'Aturan agent (lintas alat)'

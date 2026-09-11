@@ -16,6 +16,7 @@ import { diffLines, ringkas } from '../web/src/lib/diff.js';
 import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/pipeline/ears.js';
 import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSummary } from '../server/pipeline/repo.js';
 import { impactOf, impactSummary, normalizeEntry, releasable, isApplied, URUTAN } from '../server/pipeline/change.js';
+import { buildBreakdown, buildTaskIndex, urutanAman } from '../server/pipeline/breakdown.js';
 
 let pass = 0;
 let fail = 0;
@@ -1071,6 +1072,115 @@ await check('belum selesai selama masih ada yang basi', () =>
 await check('selesai kalau tidak ada lagi yang basi', () => eq(isApplied(['features', 'flows'], []), true));
 
 await check('daftar terdampak kosong dianggap selesai', () => eq(isApplied([], ['features']), true));
+
+/* ------------------------------------------------ pipeline/breakdown.js */
+
+// Dua berkas ini yang akhirnya membawa sub-fitur ke dalam .zip — sebelumnya
+// terukur NOL kemunculan di dokumen mana pun. Kalau penyusunnya salah, yang
+// hilang bukan sekadar tampilan, melainkan satu-satunya jembatan antara peta
+// fitur di layar dan pekerjaan yang diserahkan ke coding agent.
+
+head('dokumen rincian fitur');
+
+const BD_F = [
+  { id: 'f1', title: 'Catat pesanan', summary: 'Kasir mencatat pesanan.', priority: 'MUST' },
+  { id: 'f2', title: 'Kelola stok', summary: '', priority: 'SHOULD' }
+];
+const BD_S = [
+  { id: 's1', feature_id: 'f1', title: 'Pilih item dari menu', summary: 'Ringkas.' },
+  { id: 's2', feature_id: 'f1', title: 'Hitung total otomatis', summary: '' }
+];
+const BD_T = [
+  { code: 'T-01', title: 'Setup proyek', featureId: null, subfeatureId: null, deps: [], status: 'todo' },
+  { code: 'T-02', title: 'Layar menu', featureId: 'f1', subfeatureId: 's1', deps: ['T-01'], status: 'done' },
+  { code: 'T-03', title: 'Keranjang', featureId: 'f1', subfeatureId: 's2', deps: ['T-02'], status: 'todo' },
+  { code: 'T-04', title: 'Validasi pesanan', featureId: 'f1', subfeatureId: null, deps: [], status: 'todo' },
+  { code: 'T-05', title: 'Form stok', featureId: 'f2', subfeatureId: null, deps: [], status: 'todo' }
+];
+
+const BD_MD = buildBreakdown({ features: BD_F, subfeatures: BD_S, tasks: BD_T });
+
+await check('fitur dan sub-fitur muncul sebagai heading', () =>
+  /## Catat pesanan/.test(BD_MD) && /### Pilih item dari menu/.test(BD_MD) ? true : BD_MD.slice(0, 200));
+
+await check('task tercantum di bawah sub-fiturnya', () => {
+  const bagian = BD_MD.slice(BD_MD.indexOf('### Pilih item'), BD_MD.indexOf('### Hitung total'));
+  return /T-02/.test(bagian) && !/T-03/.test(bagian) ? true : bagian;
+});
+
+// Menyembunyikan task yang belum dipetakan membuat dokumen terlihat rapi sambil
+// menyesatkan: pekerjaannya tetap harus dikerjakan.
+await check('task yang belum dipetakan tetap disebut, bukan disembunyikan', () =>
+  /Belum dipetakan ke sub-fitur/.test(BD_MD) && /T-04/.test(BD_MD) ? true : 'T-04 hilang');
+
+await check('task lintas fitur punya bagiannya sendiri', () =>
+  /Pekerjaan lintas fitur/.test(BD_MD) && /T-01/.test(BD_MD) ? true : 'T-01 hilang');
+
+await check('fitur tanpa sub-fitur ditandai apa adanya', () => {
+  const bagian = BD_MD.slice(BD_MD.indexOf('## Kelola stok'));
+  return /Belum dipecah jadi sub-fitur/.test(bagian) && /T-05/.test(bagian) ? true : bagian.slice(0, 160);
+});
+
+await check('memuat peringatan jangan disunting tangan', () => /JANGAN disunting tangan/.test(BD_MD));
+
+await check('ringkasan menghitung yang sudah terpetakan', () =>
+  /2 sudah terpetakan/.test(BD_MD) ? true : BD_MD.split('\n').find((b) => /terpetakan/.test(b)) || 'tidak ada');
+
+await check('plan kosong tidak melempar', () => typeof buildBreakdown({}) === 'string');
+
+head('indeks task untuk mesin');
+
+const BD_IDX = JSON.parse(buildTaskIndex({ features: BD_F, subfeatures: BD_S, tasks: BD_T }));
+
+await check('JSON-nya sah dan memuat seluruh task', () => eq(BD_IDX.tasks.length, 5));
+
+// Inilah gunanya: agent bisa mengerjakan satu task tanpa membuka markdown.
+await check('tiap task membawa isi, bukan cuma rujukan', () => {
+  const t = BD_IDX.tasks.find((x) => x.code === 'T-02');
+  return 'verify' in t && 'read' in t && 'acceptance' in t && 'deps' in t ? true : Object.keys(t).join(',');
+});
+
+await check('nama fitur dan sub-fitur ikut, bukan id mentah', () => {
+  const t = BD_IDX.tasks.find((x) => x.code === 'T-02');
+  return t.feature === 'Catat pesanan' && t.subfeature === 'Pilih item dari menu' ? true : JSON.stringify(t);
+});
+
+await check('task tanpa fitur bernilai null, bukan id menggantung', () => {
+  const t = BD_IDX.tasks.find((x) => x.code === 'T-01');
+  return t.feature === null && t.subfeature === null ? true : JSON.stringify(t);
+});
+
+await check('ringkasan menghitung yang selesai', () => eq(BD_IDX.ringkasan.selesai, 1));
+
+head('urutan pengerjaan yang aman');
+
+await check('dependensi selalu lebih dulu', () => {
+  const u = urutanAman(BD_T);
+  return u.indexOf('T-01') < u.indexOf('T-02') && u.indexOf('T-02') < u.indexOf('T-03')
+    ? true
+    : u.join(',');
+});
+
+await check('seluruh task masuk urutan', () => eq(urutanAman(BD_T).length, 5));
+
+// Menolak menghasilkan urutan sama sekali membuat indeksnya tidak berguna justru
+// pada plan yang paling perlu diperiksa.
+await check('lingkaran dependensi tidak menggantung', () => {
+  const siklus = [
+    { code: 'A', deps: ['B'] },
+    { code: 'B', deps: ['A'] },
+    { code: 'C', deps: [] }
+  ];
+  const u = urutanAman(siklus);
+  return u.length === 3 && u[0] === 'C' ? true : u.join(',');
+});
+
+await check('dependensi ke task yang tidak ada diabaikan', () => {
+  const u = urutanAman([{ code: 'A', deps: ['HANTU'] }]);
+  return eq(u, ['A']);
+});
+
+await check('daftar kosong menghasilkan urutan kosong', () => eq(urutanAman([]), []));
 
 console.log(`\n${pass} lolos, ${fail} gagal\n`);
 process.exit(fail ? 1 : 0);

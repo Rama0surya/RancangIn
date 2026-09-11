@@ -15,7 +15,12 @@ import {
   updateFeature,
   deleteFeature,
   subfeaturesForPlan,
+  subfeatureById,
   replaceSubfeatures,
+  createSubfeature,
+  updateSubfeature,
+  deleteSubfeature,
+  assignTaskSubfeature,
   tasksOf,
   tasksOfFeature,
   taskById,
@@ -29,6 +34,7 @@ import {
   taskCounts,
   isTaskStatus,
   syncProgressDoc,
+  syncBreakdownDoc,
   touchPlan
 } from '../store.js';
 import { readDoc } from '../pipeline/documents.js';
@@ -131,12 +137,129 @@ export function register(router) {
     const { plan, feature } = viaFeature(user, featureId);
     if (!feature) throw notFound('Fitur tidak ditemukan');
 
-    const { items, model } = await generateSubfeatures({ plan, feature, userId: user.id });
+    const { items, model } = await generateSubfeatures({
+      plan,
+      feature,
+      tasks: tasksOfFeature(feature.id),
+      userId: user.id
+    });
     if (!items.length) throw badRequest('Model tidak menghasilkan sub-fitur yang bisa dipakai');
 
     const subfeatures = replaceSubfeatures(feature.id, items);
     publish(plan.id, 'subfeatures.changed', { featureId: feature.id });
     json(res, 200, { subfeatures, model });
+  });
+
+  /**
+   * Pecah SELURUH fitur sekaligus.
+   *
+   * Dijalankan setelah tahap Task supaya sub-fitur bisa langsung dikaitkan ke task
+   * yang sudah ada — itulah yang membuat roadmap menyambung, bukan sekadar gambar.
+   *
+   * Memakai SSE karena tujuh fitur berarti tujuh panggilan berurutan: tanpa
+   * kemajuan yang terlihat, ini cuma tombol yang menggantung dua menit. Satu
+   * panggilan sub-fitur terukur murah — sekitar 7.000 token prompt.
+   */
+  router.post('/api/plan/subfeatures/generate-all', async (req, res) => {
+    const user = requireUser(req);
+    const { planId } = await readJson(req);
+    const plan = planFor(user, planId);
+
+    const daftar = featuresOf(plan.id);
+    const sse = openSse(req, res);
+
+    try {
+      if (!daftar.length) {
+        sse.emit('error', { message: 'Belum ada fitur untuk dipecah. Jalankan tahap Fitur dulu.' });
+        return;
+      }
+
+      sse.emit('start', { total: daftar.length });
+
+      let berhasil = 0;
+      for (const [i, feature] of daftar.entries()) {
+        if (sse.closed) break;
+        sse.emit('progress', { index: i + 1, total: daftar.length, feature: feature.title });
+
+        try {
+          const { items } = await generateSubfeatures({
+            plan,
+            feature,
+            tasks: tasksOfFeature(feature.id),
+            signal: sse.signal,
+            userId: user.id
+          });
+          if (items.length) {
+            replaceSubfeatures(feature.id, items);
+            berhasil++;
+            sse.emit('feature', { featureId: feature.id, count: items.length });
+          } else {
+            sse.emit('skip', { feature: feature.title, reason: 'model tidak menghasilkan sub-fitur' });
+          }
+        } catch (err) {
+          // Satu fitur yang gagal tidak boleh menggagalkan enam lainnya.
+          sse.emit('skip', { feature: feature.title, reason: String(err.message || '').slice(0, 140) });
+        }
+      }
+
+      publish(plan.id, 'subfeatures.changed', { all: true });
+      sse.emit('done', {
+        berhasil,
+        total: daftar.length,
+        subfeatures: subfeaturesForPlan(plan.id),
+        tasks: tasksOf(plan.id)
+      });
+    } catch (err) {
+      if (!sse.closed) sse.emit('error', { message: err.message || 'Pemecahan gagal' });
+    } finally {
+      sse.close();
+    }
+  });
+
+  router.post('/api/plan/subfeatures/create', async (req, res) => {
+    const user = requireUser(req);
+    const { featureId, title, summary } = await readJson(req);
+    const { plan, feature } = viaFeature(user, featureId);
+    if (!feature) throw notFound('Fitur tidak ditemukan');
+
+    const sub = createSubfeature(feature.id, { title, summary });
+    publish(plan.id, 'subfeatures.changed', { featureId: feature.id });
+    json(res, 201, { subfeature: sub });
+  });
+
+  router.patch('/api/plan/subfeatures/:id', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const patch = await readJson(req);
+    const sub = subfeatureById(params.id);
+    if (!sub) throw notFound('Sub-fitur tidak ditemukan');
+    const { plan } = viaFeature(user, sub.feature_id);
+
+    const hasil = updateSubfeature(params.id, patch);
+    publish(plan.id, 'subfeatures.changed', { featureId: sub.feature_id });
+    json(res, 200, { subfeature: hasil });
+  });
+
+  router.del('/api/plan/subfeatures/:id', (req, res, { params }) => {
+    const user = requireUser(req);
+    const sub = subfeatureById(params.id);
+    if (!sub) throw notFound('Sub-fitur tidak ditemukan');
+    const { plan } = viaFeature(user, sub.feature_id);
+
+    deleteSubfeature(params.id);
+    publish(plan.id, 'subfeatures.changed', { featureId: sub.feature_id });
+    json(res, 200, { ok: true, tasks: tasksOf(plan.id) });
+  });
+
+  /** Pindahkan satu task ke sub-fitur lain, atau lepaskan (subfeatureId null). */
+  router.post('/api/plan/tasks/:id/subfeature', async (req, res, { params }) => {
+    const user = requireUser(req);
+    const { subfeatureId } = await readJson(req);
+    const { plan, task } = viaTask(user, params.id);
+    if (!task) throw notFound('Task tidak ditemukan');
+
+    const hasil = assignTaskSubfeature(plan.id, task.id, subfeatureId || null);
+    publish(plan.id, 'subfeatures.changed', { featureId: task.featureId });
+    json(res, 200, { task: hasil });
   });
 
   /* ----------------------------------------------------------------- task */
@@ -176,6 +299,7 @@ export function register(router) {
 
       const created = items.map((t) => insertTask(plan.id, { ...t, featureId: feature.id }));
       syncProgressDoc(plan.id);
+      syncBreakdownDoc(plan.id);
       touchPlan(plan.id);
       publish(plan.id, 'tasks.changed', { featureId: feature.id, added: created.length });
       return json(res, 200, { tasks: created, model, source: 'model' });
@@ -224,6 +348,7 @@ export function register(router) {
 
     const task = insertTask(plan.id, body);
     syncProgressDoc(plan.id);
+    syncBreakdownDoc(plan.id);
     touchPlan(plan.id);
     publish(plan.id, 'tasks.changed', { id: task.id });
     json(res, 201, { task });
@@ -272,6 +397,7 @@ export function register(router) {
 
     run("UPDATE tasks SET status = 'todo', note = '', updated_at = ? WHERE plan_id = ?", nowIso(), plan.id);
     syncProgressDoc(plan.id);
+    syncBreakdownDoc(plan.id);
     publish(plan.id, 'tasks.replaced', { reset: true });
     json(res, 200, { tasks: tasksOf(plan.id), counts: taskCounts(plan.id) });
   });

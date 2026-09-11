@@ -441,6 +441,150 @@ if (!docPlanId) {
   await biasa('DELETE', `/api/plans/${planId}`);
 }
 
+/* ------------------------------------------- sub-fitur dan indeks task */
+
+head('sub-fitur, dan apakah ia sampai ke .zip');
+
+// Blok ini sengaja tidak memanggil model sama sekali: fitur, sub-fitur, dan task
+// dibuat lewat rute manual. Yang diperiksa bukan mutu pecahannya, melainkan apakah
+// kaitannya tersimpan DAN benar-benar tertulis ke dokumen yang ikut ke dalam .zip.
+// Itu bukan kekhawatiran teoretis: sub-fitur sudah lama dihasilkan model dan
+// disimpan rapi di basis data, tapi terukur nol kemunculan di dokumen mana pun.
+const subPlan = await biasa('POST', '/api/plans', {
+  name: `Sub-fitur ${stamp}`,
+  idea: 'Plan untuk memeriksa rute sub-fitur. Tahapnya tidak pernah dijalankan.',
+  interviewMode: 'esai'
+});
+const subPlanId = subPlan.data?.plan?.id;
+check('plan untuk uji sub-fitur dibuat', Boolean(subPlanId), JSON.stringify(subPlan.data).slice(0, 120));
+
+if (subPlanId) {
+  const baca = async (path) =>
+    (await biasa('GET', `/api/plans/${subPlanId}/doc?path=${encodeURIComponent(path)}`)).data?.content || '';
+  const bacaJson = async (path) => {
+    try {
+      return JSON.parse(await baca(path));
+    } catch {
+      return null;
+    }
+  };
+
+  const f1 = await biasa('POST', '/api/plan/features/create', {
+    planId: subPlanId,
+    title: 'Catat pesanan',
+    priority: 'MUST'
+  });
+  const f2 = await biasa('POST', '/api/plan/features/create', {
+    planId: subPlanId,
+    title: 'Kelola stok',
+    priority: 'SHOULD'
+  });
+  const f1id = f1.data?.feature?.id;
+  const f2id = f2.data?.feature?.id;
+
+  const t1 = await biasa('POST', '/api/plan/tasks/create', {
+    planId: subPlanId,
+    featureId: f1id,
+    code: 'T-01',
+    title: 'Layar daftar menu',
+    files: ['web/menu.jsx'],
+    verify: 'npm test',
+    acceptance: ['Menu tampil']
+  });
+  const t1id = t1.data?.task?.id;
+  check('task dibuat tanpa memanggil model', Boolean(t1id), JSON.stringify(t1.data).slice(0, 120));
+
+  const s1 = await biasa('POST', '/api/plan/subfeatures/create', {
+    featureId: f1id,
+    title: 'Pilih item dari menu',
+    summary: 'Kasir menambah item ke keranjang.'
+  });
+  const s1id = s1.data?.subfeature?.id;
+  check('sub-fitur bisa dibuat tangan', s1.status === 201 && Boolean(s1id), `status ${s1.status}`);
+
+  const s2 = await biasa('POST', '/api/plan/subfeatures/create', { featureId: f2id, title: 'Sesuaikan stok' });
+  const s2id = s2.data?.subfeature?.id;
+
+  const ubah = await biasa('PATCH', `/api/plan/subfeatures/${s1id}`, { title: 'Pilih item dari daftar menu' });
+  check(
+    'judul sub-fitur bisa diubah',
+    ubah.data?.subfeature?.title === 'Pilih item dari daftar menu',
+    JSON.stringify(ubah.data).slice(0, 120)
+  );
+
+  // Dibandingkan dengan id yang nyata, bukan sekadar "sama dengan s1id": kalau
+  // rutenya hilang, s1id ikut undefined dan `undefined === undefined` membuat
+  // pemeriksaan ini lolos justru saat fiturnya tidak ada sama sekali.
+  const kait = await biasa('POST', `/api/plan/tasks/${t1id}/subfeature`, { subfeatureId: s1id });
+  check(
+    'task bisa dikaitkan ke sub-fitur',
+    typeof s1id === 'string' && kait.data?.task?.subfeatureId === s1id,
+    JSON.stringify(kait.data?.task || {}).slice(0, 120)
+  );
+
+  // Sub-fitur milik fitur lain menghasilkan peta yang berbohong: task muncul di
+  // bawah fitur yang bukan pemiliknya.
+  const silang = await biasa('POST', `/api/plan/tasks/${t1id}/subfeature`, { subfeatureId: s2id });
+  check(
+    'sub-fitur milik fitur lain ditolak',
+    typeof s2id === 'string' && (silang.status === 400 || silang.status === 403 || silang.status === 409),
+    `status ${silang.status}`
+  );
+
+  const rincian = await baca('docs/08-rincian.md');
+  check('docs/08-rincian.md menyebut sub-fiturnya', rincian.includes('Pilih item dari daftar menu'), rincian.slice(0, 160));
+  check('docs/08-rincian.md menyebut task di bawahnya', rincian.includes('T-01'), rincian.slice(0, 160));
+
+  const indeks = await bacaJson('docs/tasks.json');
+  check('docs/tasks.json sah', Boolean(indeks?.tasks), JSON.stringify(indeks || {}).slice(0, 120));
+  check(
+    'indeks menyebut nama sub-fiturnya, bukan id mentah',
+    indeks?.tasks?.[0]?.subfeature === 'Pilih item dari daftar menu',
+    JSON.stringify(indeks?.tasks?.[0] || {}).slice(0, 160)
+  );
+
+  // Menambah task lewat papan sesudahnya harus ikut tertulis. Kalau tidak, .zip
+  // membawa daftar task yang usang — dan yang membacanya adalah coding agent,
+  // yang tidak punya cara tahu bahwa isinya sudah ketinggalan.
+  await biasa('POST', '/api/plan/tasks/create', {
+    planId: subPlanId,
+    featureId: f1id,
+    code: 'T-02',
+    title: 'Hitung total keranjang'
+  });
+  const susul = await bacaJson('docs/tasks.json');
+  check('task yang ditambah kemudian ikut masuk indeks', susul?.tasks?.length === 2, `ada ${susul?.tasks?.length}`);
+
+  const docs = ((await biasa('GET', `/api/plans/${subPlanId}`)).data?.plan?.docs || []).map((d) => d.path);
+  check(
+    'kedua berkas terdaftar sebagai dokumen plan, jadi ikut ke .zip',
+    ['docs/08-rincian.md', 'docs/tasks.json'].every((p) => docs.includes(p)),
+    docs.join(', ')
+  );
+
+  // Menghapus sub-fitur tidak boleh ikut menghapus pekerjaannya.
+  const hapus = await biasa('DELETE', `/api/plan/subfeatures/${s1id}`);
+  check('sub-fitur bisa dihapus', hapus.status === 200, `status ${hapus.status}`);
+  const sisa = (hapus.data?.tasks || []).find((t) => t.id === t1id);
+  check('task-nya selamat, cuma lepas kaitan', Boolean(sisa) && !sisa.subfeatureId, JSON.stringify(sisa || {}).slice(0, 120));
+
+  const orangLain = session();
+  await orangLain('POST', '/api/auth/signup', {
+    email: `apicheck-sub-${stamp}@uji.test`,
+    password: PW,
+    name: 'Orang lain',
+    invite: process.env.SIGNUP_INVITE_CODE || undefined
+  });
+  if (!(await sesiHidup(orangLain))) {
+    skipped('penjagaan sub-fitur dari orang luar dilewati — akun uji gagal dibuat (pembatas laju?)');
+  } else {
+    const intip = await orangLain('POST', '/api/plan/subfeatures/create', { featureId: f1id, title: 'diselundupkan' });
+    check('orang luar tidak bisa menambah sub-fitur', intip.status === 403 || intip.status === 404, `status ${intip.status}`);
+  }
+
+  await biasa('DELETE', `/api/plans/${subPlanId}`);
+}
+
 /* ------------------------------------------------------------ kembalikan */
 
 if (adaAdmin) {

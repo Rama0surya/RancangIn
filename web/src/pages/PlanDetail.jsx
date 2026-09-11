@@ -11,11 +11,12 @@ import {
   Layers,
   Link2,
   ListChecks,
+  Loader2,
   MessageSquare,
   Paperclip,
   Trash2
 } from 'lucide-react';
-import { get, post, del } from '../lib/api.js';
+import { get, post, patch, del, streamPost } from '../lib/api.js';
 import { subscribe } from '../lib/api.js';
 import { relativeTime } from '../lib/format.js';
 import { TASK_STATUS_LABEL } from '../lib/doc.js';
@@ -115,6 +116,94 @@ export default function PlanDetail() {
     () => (plan ? { ...plan, docs: (plan.docs || []).filter((d) => d.path === 'docs/02-prd.md') } : null),
     [plan]
   );
+
+  /* ------------------------------------------------ sub-fitur di roadmap */
+
+  // Roadmap jadi tempat memetakan fitur, bukan cuma melihat hasilnya. Semua
+  // penangan di bawah menyegarkan papan supaya gambar dan dokumen rincian yang
+  // ikut tersusun ulang di server selalu sejalan dengan yang tampil.
+  const renameSub = useCallback(
+    async (sub, title) => {
+      try {
+        await patch(`/api/plan/subfeatures/${sub.id}`, { title });
+        refreshBoard();
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [refreshBoard]
+  );
+
+  const deleteSub = useCallback(
+    async (sub) => {
+      if (!confirm(`Hapus sub-fitur "${sub.title}"? Task yang ada di dalamnya tidak ikut terhapus — ia cuma kembali jadi belum dipetakan.`)) return;
+      try {
+        await del(`/api/plan/subfeatures/${sub.id}`);
+        refreshBoard();
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [refreshBoard]
+  );
+
+  const addSub = useCallback(
+    async (feature) => {
+      const title = prompt(`Sub-fitur baru untuk "${feature.title}":`);
+      if (!title?.trim()) return;
+      try {
+        await post('/api/plan/subfeatures/create', { featureId: feature.id, title: title.trim() });
+        refreshBoard();
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [refreshBoard]
+  );
+
+  const moveTask = useCallback(
+    async (taskId, subfeatureId) => {
+      try {
+        await post(`/api/plan/tasks/${taskId}/subfeature`, { subfeatureId });
+        refreshBoard();
+      } catch (err) {
+        toast.error(err.message);
+      }
+    },
+    [refreshBoard]
+  );
+
+  /** Pecah SELURUH fitur sekaligus. Kemajuannya dialirkan supaya tidak menggantung. */
+  const [pecah, setPecah] = useState(null);
+
+  async function pecahSemua() {
+    setPecah({ index: 0, total: 0, feature: '' });
+    try {
+      await new Promise((resolve) => {
+        streamPost(
+          '/api/plan/subfeatures/generate-all',
+          { planId },
+          {
+            start: (d) => setPecah({ index: 0, total: d.total, feature: '' }),
+            progress: (d) => setPecah(d),
+            skip: (d) => toast.warning(`${d.feature} dilewati — ${d.reason}`),
+            done: (d) => {
+              toast.success(`${d.berhasil} dari ${d.total} fitur dipecah jadi sub-fitur.`);
+              resolve();
+            },
+            error: (d) => {
+              toast.error(d.message);
+              resolve();
+            },
+            close: resolve
+          }
+        );
+      });
+    } finally {
+      setPecah(null);
+      refreshBoard();
+    }
+  }
 
   if (planQuery.isLoading) return <Spinner label="Memuat plan…" />;
   if (planQuery.isError) {
@@ -308,14 +397,37 @@ export default function PlanDetail() {
         )}
 
         {view === 'roadmap' && (
-          <RoadmapFlow
-            plan={{ ...plan, counts: board.counts }}
-            features={board.features}
-            subfeatures={board.subfeatures}
-            tasks={board.tasks}
-            onOpenFeature={() => navigate(`/plans/${planId}/task`)}
-            onOpenTasks={() => navigate(`/plans/${planId}/task?tab=kanban`)}
-          />
+          <>
+            {/* Sub-fitur adalah lapisan yang membuat roadmap berguna, dan
+                memecahnya sekali jalan lebih masuk akal daripada tujuh klik
+                terpisah. Terukur murah: satu panggilan sekitar 7.000 token. */}
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn btn-ghost" onClick={pecahSemua} disabled={Boolean(pecah)}>
+                {pecah ? <Loader2 size={14} className="animate-spin" /> : <ListChecks size={14} />}
+                {pecah
+                  ? pecah.total
+                    ? `Memecah ${pecah.index}/${pecah.total} — ${pecah.feature}`
+                    : 'Menyiapkan…'
+                  : 'Pecah semua fitur jadi sub-fitur'}
+              </button>
+              <span className="text-xs text-faint">
+                Klik judul sub-fitur untuk mengubahnya · pindahkan task lewat pilihan di barisnya
+              </span>
+            </div>
+
+            <RoadmapFlow
+              plan={{ ...plan, counts: board.counts }}
+              features={board.features}
+              subfeatures={board.subfeatures}
+              tasks={board.tasks}
+              onOpenFeature={() => navigate(`/plans/${planId}/task`)}
+              onOpenTasks={() => navigate(`/plans/${planId}/task?tab=kanban`)}
+              onRenameSub={renameSub}
+              onDeleteSub={deleteSub}
+              onAddSub={addSub}
+              onMoveTask={moveTask}
+            />
+          </>
         )}
 
         {view === 'wiki' && <DocsPane plan={plan} />}

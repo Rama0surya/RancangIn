@@ -235,7 +235,7 @@ tanpa penutup, tanpa pagar kode markdown, tanpa komentar.`;
  * Pecah satu fitur jadi sub-fitur. Ini satu-satunya bagian dekomposisi yang butuh
  * model, karena sub-fitur tidak ada di dokumen mana pun.
  */
-export async function generateSubfeatures({ plan, feature, signal, userId }) {
+export async function generateSubfeatures({ plan, feature, tasks = [], signal, userId }) {
   const prd = readDoc(plan.id, 'docs/02-prd.md');
   const brief = readDoc(plan.id, 'docs/00-brief.md');
 
@@ -249,7 +249,14 @@ Aturan:
   Baik  : "pengguna bisa mengubah harga produk yang sudah ada"
 - Jangan mengarang kemampuan yang tidak berakar di PRD.
 
-Bentuk tiap elemen: {"title": "...", "summary": "..."}
+Kalau DAFTAR TASK dikirim, kaitkan tiap task ke sub-fitur yang mewujudkannya,
+lewat field "tasks" berisi kode task. Aturannya:
+- Satu task hanya boleh muncul di SATU sub-fitur.
+- Task yang tidak pas di sub-fitur mana pun jangan dipaksakan — biarkan saja
+  tidak disebut. Task yang salah tempat membuat peta pekerjaan berbohong.
+- Jangan mengarang kode task yang tidak ada di daftar.
+
+Bentuk tiap elemen: {"title": "...", "summary": "...", "tasks": ["T-08", "T-09"]}
 
 ${JSON_ONLY}`;
 
@@ -267,7 +274,13 @@ FITUR YANG DIPECAH:
 Judul: ${feature.title}
 Ringkasan:
 ${feature.summary}
-
+${
+    tasks.length
+      ? `\nDAFTAR TASK milik fitur ini (kaitkan ke sub-fitur yang tepat):\n` +
+        tasks.map((t) => `  ${t.code} — ${t.title}`).join('\n') +
+        '\n'
+      : ''
+  }
 Pecah fitur itu jadi sub-fitur.`;
 
   const { text, model } = await completeTier({
@@ -284,12 +297,27 @@ Pecah fitur itu jadi sub-fitur.`;
   });
 
   const items = extractJsonArray(text, 'subfeatures', 'subfitur', 'sub_features');
+
+  // Kode task divalidasi di sini, bukan dipercaya apa adanya: hanya kode yang
+  // benar-benar milik fitur ini yang diterima, dan satu task tidak boleh dipakai
+  // dua kali. Model yang menyebut kode karangan atau memakai ulang satu task
+  // menghasilkan peta pekerjaan yang tampak rapi sambil berbohong.
+  const sah = new Set(tasks.map((t) => String(t.code).toUpperCase()));
+  const terpakai = new Set();
+
   return {
     model,
     items: items
       .map((it) => ({
         title: clean(it.title || it.nama || it.name || ''),
-        summary: clean(it.summary || it.ringkasan || it.description || '')
+        summary: clean(it.summary || it.ringkasan || it.description || ''),
+        tasks: (Array.isArray(it.tasks) ? it.tasks : [])
+          .map((c) => String(c).trim().toUpperCase())
+          .filter((c) => {
+            if (!sah.has(c) || terpakai.has(c)) return false;
+            terpakai.add(c);
+            return true;
+          })
       }))
       .filter((it) => it.title)
       .slice(0, 8)
