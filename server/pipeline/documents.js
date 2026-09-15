@@ -171,7 +171,21 @@ const END = (s) => `<!-- /rancang:${s} -->`;
 export function upsertSection(existing, section, content) {
   const block = `${START(section)}\n${String(content).trim()}\n${END(section)}`;
   const re = new RegExp(`${START(section)}[\\s\\S]*?${END(section)}`);
-  if (re.test(existing)) return existing.replace(re, block);
+  // Pengganti WAJIB berupa fungsi, bukan string.
+  //
+  // String pengganti di String.replace menafsirkan $&, $', $`, $1..$99, dan $$.
+  // Isi bagian ini datang dari model, dan model rutin menulis urutan itu tanpa
+  // bermaksud apa-apa: regex nomor telepon `^\+[1-9][0-9]{7,14}$` yang ditutup
+  // backtick markdown membentuk  $`  — yang artinya "seluruh teks SEBELUM yang
+  // cocok". Terukur sekali di plan nyata: menjalankan ulang tahap Kontrak Teknis
+  // menyisipkan salinan utuh bagian Fitur, Alur, dan Skema ke DALAM bagian
+  // Kontrak, membengkakkan PRD dari 89.236 jadi 152.828 bita. Audit sesudahnya
+  // membaca dua salinan yang saling bertentangan dan melaporkan temuan BLOCKER
+  // baru yang sebenarnya tidak pernah ditulis siapa pun — jadi kerusakannya
+  // tidak berhenti di ukuran berkas, ia membuat gerbang audit tidak bisa lewat.
+  //
+  // Bentuk fungsi memperlakukan `block` harfiah, apa pun isinya.
+  if (re.test(existing)) return existing.replace(re, () => block);
   return existing ? `${existing.trimEnd()}\n\n${block}\n` : `# PRD\n\n${block}\n`;
 }
 

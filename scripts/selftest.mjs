@@ -115,6 +115,36 @@ await check('menimpa bagian tanpa merusak tetangga', () => {
     : `features=${readSection(doc, 'features')} schema=${readSection(doc, 'schema')}`;
 });
 
+// Isi bagian ditulis model, dan model rutin menulis urutan yang kebetulan punya
+// arti khusus sebagai pola pengganti String.replace. Yang paling sering muncul:
+// regex yang diakhiri "$" lalu ditutup backtick markdown -> membentuk  $`  yang
+// berarti "seluruh teks sebelum yang cocok". Terukur sekali di plan nyata:
+// PRD membengkak dari 89.236 jadi 152.828 bita, dan bagian Fitur, Alur, serta
+// Skema muncul dua kali — satu salinan tersarang DI DALAM bagian Kontrak.
+for (const [nama, racun] of [
+  ['$` (regex ditutup backtick)', 'pola `^\\+[1-9][0-9]{7,14}$` lalu lanjut.'],
+  ["$' (regex ditutup kutip)", "pola '^[a-z]+$' lalu lanjut."],
+  ['$& (harga dan gabungan)', 'tulis $& di sini.'],
+  ['$1 (rujukan grup)', 'ganti dengan $1 lalu $2.'],
+  ['$$ (dua dolar)', 'biaya $$ per bulan.']
+]) {
+  await check(`isi bagian yang memuat ${nama} tidak merusak dokumen`, () => {
+    const tetangga = 'FITUR ' + 'x'.repeat(120);
+    let doc = upsertSection('', 'features', tetangga);
+    doc = upsertSection(doc, 'contract', 'kontrak lama');
+    doc = upsertSection(doc, 'contract', racun);
+
+    const kontrak = readSection(doc, 'contract');
+    const salinanTetangga = (doc.match(/FITUR x+/g) || []).length;
+
+    if (salinanTetangga !== 1) return `bagian tetangga tersalin ${salinanTetangga} kali`;
+    if (kontrak.includes('rancang:')) return 'penanda bagian lain bocor ke dalam contract';
+    if (kontrak !== racun) return `isi berubah: ${JSON.stringify(kontrak)}`;
+    if (readSection(doc, 'features') !== tetangga) return 'bagian features ikut berubah';
+    return true;
+  });
+}
+
 /* ------------------------------------------------------ pengurai fitur */
 
 head('pengurai fitur dari PRD');
