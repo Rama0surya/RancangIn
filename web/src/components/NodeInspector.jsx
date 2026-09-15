@@ -48,6 +48,12 @@ const BENTUK = {
       { k: 'status', label: 'Status', tipe: 'pilihan', opsi: STATUS, tanpaSaran: true },
       { k: 'description', label: 'Deskripsi', tipe: 'panjang', baris: 6 },
       { k: 'verify', label: 'Verifikasi', tipe: 'panjang', baris: 2, hint: 'Perintah atau cara membuktikan task ini benar-benar selesai.' },
+      {
+        k: 'read',
+        label: 'Baca sebelum mengerjakan',
+        tipe: 'daftar',
+        hint: 'Bagian dokumen yang dibutuhkan task INI saja, satu per baris. Makin sempit makin murah — agent membaca persis ini dan tidak lebih.'
+      },
       { k: 'files', label: 'Berkas yang disentuh', tipe: 'daftar' },
       { k: 'deps', label: 'Bergantung pada', tipe: 'daftar', hint: 'Kode task, satu per baris. Contoh: T-01' },
       { k: 'acceptance', label: 'Kriteria penerimaan', tipe: 'daftar' }

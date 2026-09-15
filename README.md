@@ -16,6 +16,15 @@ Rancang memecah proses perencanaan menjadi **11 tahap yang saling bergantung**:
 10. **Task** — mengubah rencana menjadi task implementasi yang terstruktur.
 11. **Aturan Agent** — menghasilkan `CLAUDE.md` dan dokumen kickoff untuk coding agent.
 
+Tahap **Audit** tidak sendirian. Sebelum ia jalan, Rancang lebih dulu menghitung
+sendiri hal-hal yang punya jawaban pasti — bentuk kalimat requirement (EARS) dan
+selisih antar bagian dokumen: rute yang ada di pohon folder tapi tidak di tabel
+endpoint, berkas yang disebut tapi tidak pernah digambar, kolom yang dirujuk tapi
+tidak ada di Skema Data, halaman yang tidak dipakai alur mana pun. Hasilnya
+diserahkan ke model **sudah jadi**, jadi model tinggal menilai seberapa berat
+akibatnya. Temuan jenis itu karena itu tidak lagi berganti-ganti tiap kali sebuah
+tahap dijalankan ulang.
+
 Setiap tahap harus **dikunci sebelum tahap berikutnya berjalan**. Dengan begitu, keputusan penting dibuat secara bertahap dan hasil tahap sebelumnya menjadi fondasi yang jelas untuk tahap berikutnya.
 
 ## Memasang
@@ -52,7 +61,16 @@ Setelah seluruh dokumen selesai, Rancang mengubahnya menjadi pekerjaan yang bisa
 * Fitur dan task dihasilkan secara deterministik dari dokumen.
 * Sub-fitur dibantu AI.
 * Task dapat dikelola melalui **Kanban**.
-* **Roadmap** menampilkan hubungan Plan → Fitur → Sub-fitur beserta progresnya.
+* **Roadmap** punya dua pandangan:
+  * **Urutan eksekusi** — task disusun jadi *gelombang* berdasarkan dependensinya.
+    Kolom pertama adalah yang boleh dikerjakan sekarang; garis antar kartu adalah
+    dependensi sungguhan, dan yang melompati batas fitur diberi warna tersendiri.
+    Jalur kritis disorot, dan tiap fitur punya tonggak "utuh setelah gelombang N".
+  * **Struktur** — pohon Plan → Fitur → Sub-fitur, tempat memetakan task ke sub-fitur.
+
+  Urutannya dinyatakan dalam gelombang, **bukan tanggal**. Tidak pernah ada
+  pertanyaan interogasi soal berapa lama sebuah task, jadi menampilkan "3 hari"
+  berarti mengarang. Gelombang dan jumlah task bisa dipastikan dari graf; hari tidak.
 * **Chat PRD** memungkinkan pengguna meminta perubahan langsung pada dokumen.
 * **CLI** memungkinkan dokumen ditarik ke repository dan status task dikirim kembali ke Rancang.
 

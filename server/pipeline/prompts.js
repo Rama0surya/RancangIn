@@ -221,6 +221,12 @@ bagian "### Fitur yang kupotong" beserta alasannya.
 
 Tidak boleh ada fitur yang melanggar Non-goals di brief.
 
+Fitur berprioritas LATER: butir kemampuannya WAJIB diawali gerbang prioritas, yaitu
+"SELAMA fitur ini belum masuk cakupan rilis," sebelum "SISTEM HARUS ...". Tanpa
+gerbang itu, butirnya terbaca sebagai kewajiban tanpa syarat, dan coding agent yang
+menurunkan daftar tugas dari kalimat "SISTEM HARUS" akan membangun hal yang justru
+kamu tandai sendiri sebagai tidak dikerjakan di versi pertama.
+
 ${NO_PREAMBLE}`,
     first: (ctx) =>
       `BRIEF:\n"""\n${ctx.brief}\n"""\n\nKEPUTUSAN TEKNIS:\n"""\n${ctx.stack}\n"""\n\nTulis bagian Fitur.`
@@ -399,6 +405,12 @@ ${NO_PREAMBLE}`,
     file: 'docs/04-audit.md',
     tier: 'reasoning',
     needs: ['contract'],
+    // Anggaran token satu setengah kali tahap biasa. Audit adalah prompt terpanjang
+    // di aplikasi ini DAN satu-satunya gerbang keras: kalau ia gagal, Task dan Aturan
+    // Agent tidak pernah jalan dan plan-nya tidak pernah selesai. Terukur pada anggaran
+    // seragam: empat dari tujuh kali ia membalas isi kosong karena porsi berpikirnya
+    // memakan seluruh jatah, dan dua kali gagal total.
+    budget: 1.5,
     system: `${PERSONA}
 
 Kamu sekarang auditor yang skeptis, bukan penulis dokumen ini. Tugasmu mencari
@@ -426,20 +438,38 @@ DILARANG menulis [BLOCKER] lalu menjelaskan di badannya bahwa itu bukan blocker.
 kamu ragu apakah sesuatu menghalangi atau tidak, pakai [WARN].
 
 Tiap temuan: satu kalimat masalah, lalu satu baris "Dampak:".
-Periksa minimal enam hal ini:
-1. Fitur yang tidak punya tabel atau endpoint pendukung
-2. Tabel atau kolom yang tidak dipakai fitur mana pun
-3. Halaman yang tidak muncul di alur mana pun
-4. Kontradiksi antar bagian PRD
-5. Hal yang melanggar Non-goals di brief
-6. Keputusan yang sebenarnya belum pernah disetujui pengguna (asumsi diam-diam)
-7. Kontradiksi antara KEPUTUSAN TEKNIS dan PRD — terutama rute halaman, struktur
-   folder, nama berkas, dan pustaka yang disebut di satu dokumen tapi tidak di
-   dokumen lain. Pada framework berbasis konvensi berkas, pohon folder adalah tabel
-   rute: kalau ia tidak menghasilkan rute yang sama dengan Daftar Halaman, itu temuan.
+
+Fokuskan tenagamu pada hal yang menuntut PENILAIAN, karena selisih daftar yang bisa
+dihitung mesin sudah dihitung di luar dan dikirim bersama pesan ini:
+1. Kontradiksi antar bagian PRD — dua bagian yang menyuruh hal berbeda tentang
+   perilaku, hak akses, atau urutan yang sama. Ini jenis temuan paling mahal, karena
+   coding agent tidak punya cara memilih yang benar.
+2. Fitur yang tidak punya tabel atau endpoint pendukung
+3. Tabel atau kolom yang tidak dipakai fitur mana pun
+4. Hal yang melanggar Non-goals di brief
+5. Keputusan yang sebenarnya belum pernah disetujui pengguna (asumsi diam-diam)
+6. Kemampuan yang diwajibkan dokumen tapi tidak punya satu pun jalur untuk terjadi
+   — misalnya data yang wajib ada tapi tidak ada UI, perintah, maupun seeder yang
+   membuatnya di lingkungan produksi.
+
+Kalau blok PEMERIKSAAN SILANG ANTAR BAGIAN dikirim bersama pesan ini, isinya sudah
+final: salin butirnya apa adanya, jangan menghitung ulang, jangan menambah butir yang
+tidak ada di sana, dan jangan melewatkan satu pun. Tugasmu pada blok itu hanya menilai
+seberapa berat akibatnya — sebagian mungkin [BLOCKER], sebagian hanya [WARN].
 
 ## Kalau tidak ada temuan
-Dua kategori tambahan, masing-masing hanya kalau bahannya dikirim bersama pesan ini:
+Tulis "Tidak ada temuan" apa adanya. Itu jawaban yang sah, dan jauh lebih berguna
+daripada temuan karangan.
+
+Tiga kategori tambahan di bawah, masing-masing hanya kalau bahannya dikirim bersama
+pesan ini:
+
+## Konsistensi antar bagian
+Hanya kalau blok PEMERIKSAAN SILANG ANTAR BAGIAN ada. Untuk tiap butir di sana, tulis
+satu baris: butirnya apa adanya, lalu label keparahan yang menurutmu tepat beserta satu
+kalimat alasannya. Butir yang membuat coding agent menulis kode untuk berkas yang tidak
+akan pernah ada, atau memanggil endpoint yang tidak ada penanganannya, adalah [BLOCKER].
+Butir yang hanya membuat tampilan kurang rapi adalah [WARN].
 
 ## Kepatuhan pada prinsip workspace
 Hanya kalau blok PRINSIP WORKSPACE ada. Sebutkan tiap tempat di PRD yang melanggarnya.
@@ -473,6 +503,10 @@ ${NO_PREAMBLE}`,
     file: 'docs/03-tasks.md',
     tier: 'draft',
     needs: ['audit'],
+    // Tahap ini harus mengeluarkan puluhan task, masing-masing enam field. Pada
+    // anggaran seragam, ekornya terpotong diam-diam: task terakhir kehilangan
+    // Verifikasi dan Acceptance criteria-nya tanpa ada yang bersuara.
+    budget: 1.5,
     system: `${PERSONA}
 
 Pecah PRD jadi task eksekusi.

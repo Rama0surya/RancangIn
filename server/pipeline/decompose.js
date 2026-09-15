@@ -328,7 +328,7 @@ Pecah fitur itu jadi sub-fitur.`;
  * Buat task tambahan untuk satu fitur. Dipakai kalau pengguna ingin memperdalam
  * sebuah fitur di luar daftar task yang sudah diurai dari dokumen.
  */
-export async function generateTasksForFeature({ plan, feature, existingCodes = [], signal, userId }) {
+export async function generateTasksForFeature({ plan, feature, taskLain = [], signal, userId }) {
   const prd = readDoc(plan.id, 'docs/02-prd.md');
   const stack = readDoc(plan.id, 'docs/01-stack.md');
 
@@ -342,8 +342,18 @@ Acceptance criteria harus bisa dicek objektif.
   Buruk : "berfungsi dengan baik"
   Baik  : "POST /api/produk dengan body kosong mengembalikan 400 dan daftar field yang gagal"
 
+WAJIB untuk tiap task:
+- "verify": SATU perintah yang bisa diketik beserta keluaran yang diharapkan, mis.
+  "npm test -- produk.test.ts -> 3 test lulus". Perintahnya HARUS salah satu yang
+  sudah tertulis di KEPUTUSAN TEKNIS. Jangan mengarang skrip yang belum diputuskan.
+  Tanpa ini, acceptance criteria-nya tidak punya cara dibuktikan.
+- "read": bagian dokumen yang benar-benar dibutuhkan task INI saja, mis.
+  "docs/02-prd.md §Skema Data (tabel produk), §Kontrak Teknis (POST /api/produk)".
+  Sesempit mungkin: agent membaca persis ini dan tidak lebih. Menulis "seluruh PRD"
+  membuang puluhan ribu token pada tiap task.
+
 Bentuk tiap elemen:
-{"title":"...","description":"...","files":["path/file.js"],"acceptance":["..."],"deps":[]}
+{"title":"...","description":"...","files":["path/file.js"],"read":["..."],"verify":"...","acceptance":["..."],"deps":["T-03"]}
 
 Jangan menulis field "code" — penomoran diatur sistem.
 
@@ -362,7 +372,17 @@ ${prd.slice(0, 12000)}
 FITUR: ${feature.title}
 ${feature.summary}
 
-${existingCodes.length ? `Task yang sudah ada: ${existingCodes.join(', ')}. Jangan mengulanginya.` : ''}
+${
+    taskLain.length
+      ? `TASK YANG SUDAH ADA di plan ini — jangan mengulanginya, dan PAKAI kodenya di
+"deps" kalau task barumu memang harus menunggu salah satunya selesai:
+${taskLain.map((t) => `  ${t.code} — ${t.title}${t.feature ? ` [${t.feature}]` : ''}`).join('\n')}
+
+Dependensi lintas fitur itu wajar dan penting: penyiapan proyek, migrasi skema, dan
+model data hampir selalu milik fitur lain. Tanpa dependensi itu, urutan pengerjaan
+seluruh proyek tidak bisa dihitung siapa pun.`
+      : ''
+  }
 
 Pecah fitur itu jadi task.`;
 
@@ -378,22 +398,39 @@ Pecah fitur itu jadi task.`;
     userId
   });
 
-  const items = extractJsonArray(text, 'tasks', 'task');
-  return {
-    model,
-    items: items
-      .map((it) => ({
-        title: clean(it.title || it.judul || ''),
-        description: clean(it.description || it.deskripsi || ''),
-        files: Array.isArray(it.files) ? it.files.map(clean).filter(Boolean) : [],
-        acceptance: Array.isArray(it.acceptance)
-          ? it.acceptance.map(clean).filter(Boolean)
-          : Array.isArray(it.acceptance_criteria)
-            ? it.acceptance_criteria.map(clean).filter(Boolean)
-            : [],
-        deps: Array.isArray(it.deps) ? it.deps.map(clean).filter((d) => /^T-\d+$/.test(d)) : []
-      }))
-      .filter((it) => it.title)
-      .slice(0, 20)
-  };
+  return { model, items: normalizeFeatureTasks(extractJsonArray(text, 'tasks', 'task'), { taskLain }) };
+}
+
+/**
+ * Bersihkan jawaban model jadi bentuk task yang sah.
+ *
+ * Dipisah dari pemanggilan model supaya bisa diuji tanpa jaringan — pola yang sama
+ * dengan buildSuggestPrompt/normalizeSuggestion di suggest.js.
+ */
+export function normalizeFeatureTasks(items, { taskLain = [] } = {}) {
+  const sahKode = new Set(taskLain.map((t) => String(t.code).toUpperCase()));
+
+  return (Array.isArray(items) ? items : [])
+    .map((it) => ({
+      title: clean(it.title || it.judul || ''),
+      description: clean(it.description || it.deskripsi || ''),
+      files: Array.isArray(it.files) ? it.files.map(clean).filter(Boolean) : [],
+      acceptance: Array.isArray(it.acceptance)
+        ? it.acceptance.map(clean).filter(Boolean)
+        : Array.isArray(it.acceptance_criteria)
+          ? it.acceptance_criteria.map(clean).filter(Boolean)
+          : [],
+      // Dua field yang menentukan apakah sebuah task bisa dibuktikan selesai dan
+      // berapa mahal konteksnya. Sebelumnya jalur ini tidak pernah memintanya, dan
+      // terukur pada plan nyata: 0 dari 55 task punya verify, 0 punya read.
+      read: Array.isArray(it.read) ? it.read.map(clean).filter(Boolean) : [],
+      verify: clean(it.verify || it.verifikasi || ''),
+      // Hanya kode task yang benar-benar ada yang diterima. Model yang mengarang
+      // kode dependensi menghasilkan urutan yang tampak rapi sambil berbohong.
+      deps: Array.isArray(it.deps)
+        ? [...new Set(it.deps.map((d) => clean(d).toUpperCase()).filter((d) => sahKode.has(d)))]
+        : []
+    }))
+    .filter((it) => it.title)
+    .slice(0, 20);
 }

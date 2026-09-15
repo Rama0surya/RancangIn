@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ChevronDown, ChevronRight, HelpCircle, ShieldCheck, Wrench } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, HelpCircle, Loader2, Scale, ShieldCheck, Wrench } from 'lucide-react';
 import { get, post } from '../lib/api.js';
 import { cx } from './ui.jsx';
 
@@ -57,7 +57,84 @@ export function pesanPerbaikan(f) {
 }
 
 /**
- * Satu keputusan yang menggantung, berikut tempat menjawabnya.
+ * Jawaban atas satu temuan audit, disimpan sebagai item Konteks.
+ *
+ * Inilah yang membuat perbaikan akhirnya menyatu, dan alasannya terukur. Sebelum
+ * ini, satu-satunya jalan membereskan temuan adalah menjalankan ulang tahapnya —
+ * dan menjalankan ulang berarti mengundi ulang SELURUH bagian itu. Pada uji nyata
+ * gerbang audit menahan empat ronde berturut-turut dengan isi yang berganti-ganti
+ * (2 → 3 → 2 → 2 temuan) dan tidak pernah konvergen: memperbaiki pertentangan A
+ * melahirkan pertentangan B di baris lain yang tadinya sudah bersih.
+ *
+ * Item Konteks berperilaku berbeda: ia ikut ke SETIAP tahap yang dijalankan
+ * sesudahnya. Jadi jawabanmu mengikat, dan tidak ikut terundi bersama dokumennya.
+ */
+function KeputusanTemuan({ planId, temuan, onTersimpan }) {
+  const [jawab, setJawab] = useState('');
+  const [kirim, setKirim] = useState(false);
+  const [selesai, setSelesai] = useState(false);
+
+  async function simpan() {
+    const isi = jawab.trim();
+    if (!isi) return;
+    setKirim(true);
+    try {
+      await post('/api/plan/context', {
+        planId,
+        kind: 'keputusan',
+        title: `Keputusan audit: ${temuan.title.slice(0, 110)}`,
+        body:
+          `Temuan audit [${temuan.severity}]:\n${temuan.title}\n\n${temuan.body}\n\n` +
+          `Keputusan pemilik produk — ini yang mengikat, dan mengalahkan apa pun yang ` +
+          `tertulis di dokumen sebelumnya:\n${isi}`
+      });
+      setSelesai(true);
+      onTersimpan?.();
+      toast.success('Keputusan disimpan. Tahap yang dijalankan sesudah ini akan mengikutinya.');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setKirim(false);
+    }
+  }
+
+  if (selesai) {
+    return (
+      <p className="mt-3 flex items-center gap-1.5 text-[0.7rem] text-ok">
+        <ShieldCheck size={12} />
+        Tersimpan sebagai Konteks. Jalankan ulang tahap yang bersangkutan lalu Audit.
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-3 rounded-lg border border-line bg-raised/60 p-2.5">
+      <p className="mb-1.5 text-[0.68rem] text-faint">
+        Kalau temuan ini menuntut keputusanmu, tulis di sini. Jawabannya ikut ke setiap tahap yang
+        dijalankan sesudahnya, jadi ia tidak hilang saat dokumennya disusun ulang.
+      </p>
+      <textarea
+        value={jawab}
+        onChange={(e) => setJawab(e.target.value)}
+        rows={2}
+        placeholder="Mis. Pemilik TIDAK boleh membuka /janji. Ia melihat data lewat Jadwal Hari Ini dan Laporan Bulanan saja."
+        className="field w-full !text-[0.72rem]"
+      />
+      <button
+        type="button"
+        onClick={simpan}
+        disabled={kirim || !jawab.trim()}
+        className="btn btn-quiet mt-1.5 !py-1 !text-[0.68rem]"
+      >
+        {kirim ? <Loader2 size={11} className="animate-spin" /> : <Scale size={11} />}
+        Jadikan keputusan
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Satu keputusan yang menggantung di dokumen, berikut tempat menjawabnya.
  *
  * Jawabannya disimpan sebagai item Konteks, bukan sebagai pesan chat. Bedanya
  * menentukan: item konteks ikut masuk ke SETIAP tahap yang dijalankan sesudahnya,
@@ -244,6 +321,7 @@ export default function FindingsBanner({ planId, onFix }) {
                 {aktif && (
                   <div className="border-t border-line/60 px-4 py-3">
                     <p className="whitespace-pre-wrap text-[0.72rem] leading-relaxed text-muted">{f.body}</p>
+                    <KeputusanTemuan planId={planId} temuan={f} onTersimpan={() => q.refetch()} />
                   </div>
                 )}
               </li>

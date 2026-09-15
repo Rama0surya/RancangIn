@@ -21,7 +21,8 @@ import {
   featuresOf,
   tasksOf,
   subfeaturesForPlan,
-  syncStatusDoc
+  syncStatusDoc,
+  syncDerivedDocs
 } from '../store.js';
 import {
   STAGE_META,
@@ -43,6 +44,7 @@ import {
   listVersions,
   readVersion,
   restoreVersion,
+  tandaiBasiSetelahSunting,
   ALLOWED_FILES
 } from '../pipeline/documents.js';
 import { parseFindings, openDecisions } from '../pipeline/status.js';
@@ -119,7 +121,7 @@ export function register(router) {
     const plan = planFor(user, params.id);
     // Murah dan aman dipanggil sesering ini: writeDoc menolak menulis kalau isinya
     // sama persis, jadi ia tidak menambah versi dan tidak menyentuh disk.
-    syncStatusDoc(plan.id);
+    syncDerivedDocs(plan.id);
     json(res, 200, {
       plan: publicPlan(plan),
       stageMeta: STAGE_META,
@@ -251,7 +253,7 @@ export function register(router) {
     const plan = planFor(user, params.id);
     const { stage, locked } = await readJson(req);
     setLock(plan.id, stage, Boolean(locked));
-    syncStatusDoc(plan.id);
+    syncDerivedDocs(plan.id);
     json(res, 200, { stages: stageStates(plan.id) });
   });
 
@@ -305,8 +307,11 @@ export function register(router) {
     const { path, content } = await readJson(req);
     if (!isAllowedFile(path)) throw badRequest('File tidak dikenal');
     writeDoc(plan.id, path, String(content ?? ''), { source: 'manual' });
+    // Sunting tangan mengubah masukan tahap-tahap sesudahnya. Bagiannya tidak
+    // disebut karena satu kotak teks bisa menyentuh bagian mana pun di dalamnya.
+    const basi = tandaiBasiSetelahSunting(plan.id, path);
     run('UPDATE plans SET updated_at = ? WHERE id = ?', nowIso(), plan.id);
-    json(res, 200, { ok: true, docs: listDocs(plan.id) });
+    json(res, 200, { ok: true, docs: listDocs(plan.id), stale: basi, stages: stageStates(plan.id) });
   });
 
   /* ------------------------------------------------ perubahan bertahap */
@@ -442,7 +447,7 @@ export function register(router) {
 
     // Disegarkan tepat sebelum diarsipkan. Laporan kesiapan yang usang lebih
     // berbahaya daripada tidak ada: ia meyakinkan pembacanya pada keadaan lama.
-    syncStatusDoc(plan.id);
+    syncDerivedDocs(plan.id);
 
     const entries = [];
     for (const path of ALLOWED_FILES) {

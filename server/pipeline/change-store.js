@@ -75,6 +75,19 @@ export function createChange(planId, { request, entry, affected, reason, model }
   });
 }
 
+/** Tandai sekumpulan tahap sebagai basi. */
+export function markStale(planId, stageIds) {
+  const daftar = [...new Set(stageIds || [])].filter(Boolean);
+  if (!daftar.length) return [];
+  tx(() => {
+    for (const id of daftar) {
+      run('UPDATE plan_stages SET stale = 1 WHERE plan_id = ? AND stage_id = ?', planId, id);
+    }
+    touchPlan(planId);
+  });
+  return daftar;
+}
+
 /** Tahap yang masih ditandai basi. */
 export const staleStages = (planId) =>
   all('SELECT stage_id FROM plan_stages WHERE plan_id = ? AND stale = 1', planId).map((r) => r.stage_id);

@@ -113,8 +113,26 @@ export function buildStatus({
   const terkunci = stages.filter((s) => s.status === 'locked');
   const belum = stages.filter((s) => s.status !== 'locked');
   const basi = stages.filter((s) => s.stale);
+  const terpotong = stages.filter((s) => s.truncated);
 
-  const siap = blocker.length === 0 && counts.tasks > 0 && belum.length === 0;
+  // Vonis kesiapan memperhitungkan EMPAT keadaan, bukan tiga.
+  //
+  // Dua yang terakhir ditambahkan setelah terukur pada plan nyata:
+  //
+  //   basi      — dokumen masukannya sudah berubah sesudah tahap ini dijalankan.
+  //               Pada uji nyata, `flows` dan `design` duduk sebagai locked
+  //               SEKALIGUS basi, dan plan tetap melaju. Tahap terkunci yang
+  //               masukannya sudah berubah bukan tahap yang selesai; ia tahap
+  //               yang kebetulan belum diperiksa ulang.
+  //
+  //   terpotong — jawaban model kena batas panjang. docs/03-tasks.md yang
+  //               terpotong menghasilkan task terakhir tanpa Verifikasi dan tanpa
+  //               Acceptance criteria, dan sebelumnya itu tetap dinyatakan SIAP.
+  //
+  // Keduanya bisa dipastikan dari basis data, jadi keduanya dipastikan — bukan
+  // ditampilkan sebagai catatan di tengah dokumen yang boleh dilewati pembacanya.
+  const siap =
+    blocker.length === 0 && counts.tasks > 0 && belum.length === 0 && basi.length === 0 && terpotong.length === 0;
 
   const baris = [];
   baris.push('# Status kesiapan plan');
@@ -158,13 +176,16 @@ export function buildStatus({
         `- **${HITUNG(belum.length, 'tahap')} belum terkunci:** ${belum.map((s) => s.title || s.id).join(', ')}. Dokumen dari tahap yang belum terkunci masih bisa berubah bentuk.`
       );
     }
-    baris.push('');
-  }
-
-  if (basi.length) {
-    baris.push(
-      `> **${HITUNG(basi.length, 'tahap')} ditandai basi** (${basi.map((s) => s.title || s.id).join(', ')}) — ada tahap sebelumnya yang dijalankan ulang sesudahnya, jadi isinya mungkin sudah tidak sejalan.`
-    );
+    if (basi.length) {
+      baris.push(
+        `- **${HITUNG(basi.length, 'tahap')} ditandai basi:** ${basi.map((s) => s.title || s.id).join(', ')}. Masukannya berubah sesudah tahap itu dijalankan, jadi isinya belum tentu sejalan lagi. Jalankan ulang tahap-tahap itu, lalu kunci.`
+      );
+    }
+    if (terpotong.length) {
+      baris.push(
+        `- **${HITUNG(terpotong.length, 'tahap')} jawabannya terpotong batas panjang:** ${terpotong.map((s) => s.title || s.id).join(', ')}. Bagian akhir dokumennya kemungkinan hilang — pada daftar task, itu berarti task terakhir kehilangan perintah verifikasi dan acceptance criteria-nya. Jalankan ulang tahap itu, atau naikkan MAX_TOKENS.`
+      );
+    }
     baris.push('');
   }
 
@@ -182,6 +203,8 @@ export function buildStatus({
     baris.push(`| Task dengan perintah verifikasi | ${tasksBerverifikasi} dari ${counts.tasks} |`);
     baris.push(`| Task selesai | ${counts.done} dari ${counts.tasks} |`);
   }
+  baris.push(`| Tahap basi | ${basi.length} |`);
+  if (terpotong.length) baris.push(`| Tahap yang jawabannya terpotong | ${terpotong.length} |`);
   baris.push(`| Temuan BLOCKER | ${blocker.length} |`);
   baris.push(`| Temuan WARN | ${warn.length} |`);
   baris.push(

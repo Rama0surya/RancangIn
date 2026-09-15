@@ -7,6 +7,7 @@ import { forbidden, notFound, badRequest } from './lib/http.js';
 import { ensureStages, stageStates } from './pipeline/stages.js';
 import { listDocs, progressFromTasks, writeDoc, readDoc } from './pipeline/documents.js';
 import { buildBreakdown, buildTaskIndex } from './pipeline/breakdown.js';
+import { buildRoadmapDoc } from './pipeline/roadmap.js';
 import { buildStatus, parseFindings, openDecisions } from './pipeline/status.js';
 import { STAGES } from './pipeline/prompts.js';
 import { repoSummary } from './pipeline/repo.js';
@@ -631,6 +632,7 @@ export function updateTask(planId, id, patch) {
        status = COALESCE(?, status), note = COALESCE(?, note), position = COALESCE(?, position),
        feature_id = COALESCE(?, feature_id),
        files_json = COALESCE(?, files_json), deps_json = COALESCE(?, deps_json),
+       read_json = COALESCE(?, read_json),
        verify = COALESCE(?, verify),
        acceptance_json = COALESCE(?, acceptance_json), updated_at = ?
      WHERE id = ? AND plan_id = ?`,
@@ -642,6 +644,12 @@ export function updateTask(planId, id, patch) {
     patch.featureId ?? null,
     patch.files ? JSON.stringify(patch.files) : null,
     patch.deps ? JSON.stringify(patch.deps) : null,
+    // `read` menentukan berapa mahal konteks satu sesi coding agent — berkas ini
+    // sendiri mencatat penghematan 30 ribu token per sesi. Sebelumnya ia ditulis
+    // sekali oleh insertTask lalu tidak pernah bisa diperbaiki lagi: kolomnya tidak
+    // ada di perintah UPDATE ini, tidak ada di panel sunting, dan tidak ada di
+    // bentuk saran model. Satu-satunya field penting yang tidak bisa dikoreksi.
+    patch.read ? JSON.stringify(patch.read) : null,
     patch.verify ?? null,
     patch.acceptance ? JSON.stringify(patch.acceptance) : null,
     nowIso(),
@@ -657,7 +665,16 @@ export function updateTask(planId, id, patch) {
   // menyusul setiap perubahan yang terlihat di sana — bukan hanya waktu task
   // dibangkitkan ulang. Tanpa ini, mengganti judul satu task lewat papan membuat
   // berkas yang justru dibaca coding agent menyebut judul yang sudah tidak ada.
-  if (patch.status || patch.title || patch.featureId || patch.deps || patch.files || patch.acceptance || patch.verify) {
+  if (
+    patch.status ||
+    patch.title ||
+    patch.featureId ||
+    patch.deps ||
+    patch.files ||
+    patch.acceptance ||
+    patch.verify ||
+    patch.read
+  ) {
     syncBreakdownDoc(planId);
   }
   touchPlan(planId);
@@ -707,6 +724,31 @@ export function syncBreakdownDoc(planId) {
   writeDoc(planId, 'docs/tasks.json', buildTaskIndex({ features: fitur, subfeatures: sub, tasks: task }), {
     source: 'rincian'
   });
+  // Roadmap ikut ditulis di sini, bukan di tempat terpisah: ia turunan dari ketiga
+  // bahan yang sama, jadi menulisnya di satu tempat membuat gambar di layar dan
+  // berkas di dalam .zip mustahil menyebut urutan yang berbeda.
+  writeDoc(
+    planId,
+    'docs/09-roadmap.md',
+    buildRoadmapDoc({ plan: { id: planId }, features: fitur, tasks: task }),
+    { source: 'roadmap' }
+  );
+}
+
+/**
+ * Segarkan SELURUH dokumen turunan sekaligus: rincian, indeks task, roadmap, dan
+ * vonis kesiapan.
+ *
+ * Dipanggil di tempat yang sama dengan syncStatusDoc dulu dipanggil sendirian —
+ * saat plan dibuka dan tepat sebelum diekspor. Alasannya ditemukan saat verifikasi:
+ * docs/09-roadmap.md hanya lahir ketika ada task yang berubah, jadi plan yang sudah
+ * lama jadi tidak pernah punya berkas itu sampai seseorang kebetulan menyentuh satu
+ * task. Keempatnya turunan murni dari basis data dan writeDoc menolak menulis isi
+ * yang sama persis, jadi memanggil semuanya di sini murah dan tidak menambah versi.
+ */
+export function syncDerivedDocs(planId) {
+  syncBreakdownDoc(planId);
+  syncStatusDoc(planId);
 }
 
 /**
@@ -723,8 +765,18 @@ export function syncStatusDoc(planId) {
 
   const task = tasksOf(planId);
   const stages = STAGES.map((s) => {
-    const row = get('SELECT status, stale FROM plan_stages WHERE plan_id = ? AND stage_id = ?', planId, s.id);
-    return { id: s.id, title: s.title, status: row?.status || 'todo', stale: Boolean(row?.stale) };
+    const row = get(
+      'SELECT status, stale, truncated FROM plan_stages WHERE plan_id = ? AND stage_id = ?',
+      planId,
+      s.id
+    );
+    return {
+      id: s.id,
+      title: s.title,
+      status: row?.status || 'todo',
+      stale: Boolean(row?.stale),
+      truncated: Boolean(row?.truncated)
+    };
   });
 
   writeDoc(

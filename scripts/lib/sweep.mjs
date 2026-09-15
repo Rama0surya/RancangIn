@@ -171,7 +171,21 @@ export async function sweep({ base, email, password }) {
             root: document.getElementById('root')?.childElementCount ?? 0,
             scrollX: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
             tiny: [...document.querySelectorAll('button, a, summary')]
-              .filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.height < ${MIN_TAP}; })
+              .filter(el => {
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return false;
+                // offsetHeight, BUKAN getBoundingClientRect().height.
+                //
+                // Keduanya sama untuk hampir semua elemen, dan berbeda tepat di
+                // tempat yang penting: isi kanvas pan/zoom. React Flow menskalakan
+                // seluruh viewport-nya lewat CSS transform, jadi tombol setinggi
+                // 28px terukur 22px pada zoom 0,8 — dan tidak ada nilai CSS apa pun
+                // yang bisa membuatnya lolos, karena pengguna sendiri yang mengatur
+                // zoom-nya. offsetHeight mengukur tinggi TATA LETAK, yang memang
+                // yang dimaksud aturan ini: "apakah kontrolnya dibuat cukup besar",
+                // bukan "seberapa besar ia kebetulan tampak pada zoom saat ini".
+                return el.offsetHeight > 0 && el.offsetHeight < ${MIN_TAP};
+              })
               .map(el => (el.innerText || el.getAttribute('aria-label') || el.tagName).trim().replace(/\\s+/g, ' ').slice(0, 28))
           })`,
           returnByValue: true

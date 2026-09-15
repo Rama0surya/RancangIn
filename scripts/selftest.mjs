@@ -4,7 +4,12 @@
 
 import { extractJson, extractJsonArray } from '../server/llm/json.js';
 import { parseSseStream } from '../server/lib/sse.js';
-import { parseFeatures, parseTasks, matchTasksToFeatures } from '../server/pipeline/decompose.js';
+import {
+  parseFeatures,
+  parseTasks,
+  matchTasksToFeatures,
+  normalizeFeatureTasks
+} from '../server/pipeline/decompose.js';
 import { upsertSection, readSection, buildProgress, progressFromTasks } from '../server/pipeline/documents.js';
 import { normalizeQuestions } from '../server/pipeline/interview.js';
 import { extractSection as clientExtractSection } from '../web/src/lib/doc.js';
@@ -15,10 +20,40 @@ import { modelState } from '../web/src/components/model-health.js';
 import { diffLines, ringkas } from '../web/src/lib/diff.js';
 import { bentukEars, butirKemampuan, periksaEars, laporanEars } from '../server/pipeline/ears.js';
 import { normalizeScan, dependencies, scripts, bahasa, layout, repoBlock, repoSummary } from '../server/pipeline/repo.js';
-import { impactOf, impactSummary, normalizeEntry, releasable, isApplied, URUTAN } from '../server/pipeline/change.js';
+import {
+  impactOf,
+  impactOfDocs,
+  dokumenDari,
+  impactSummary,
+  normalizeEntry,
+  releasable,
+  isApplied,
+  URUTAN
+} from '../server/pipeline/change.js';
 import { buildBreakdown, buildTaskIndex, urutanAman } from '../server/pipeline/breakdown.js';
+import {
+  executionLayers,
+  criticalPath,
+  blockingWeight,
+  crossFeatureEdges,
+  featureMilestones,
+  buildRoadmap,
+  buildRoadmapDoc
+} from '../server/pipeline/roadmap.js';
 import { buildSuggestPrompt, nodeSebagaiTeks, normalizeSuggestion, ringkasPerubahan } from '../server/pipeline/suggest.js';
 import { buildStatus, parseFindings, openDecisions } from '../server/pipeline/status.js';
+import {
+  crosscheck,
+  laporanSilang,
+  ruteDiPohon,
+  ruteDiKontrak,
+  ruteDiDaftarHalaman,
+  berkasDiPohon,
+  berkasDisebut,
+  tabelDiSkema,
+  rujukanKolom,
+  normalRute
+} from '../server/pipeline/crosscheck.js';
 
 let pass = 0;
 let fail = 0;
@@ -144,6 +179,381 @@ for (const [nama, racun] of [
     return true;
   });
 }
+
+/* ------------------------------------- task hasil "perdalam satu fitur" */
+
+head('task dari jalur per-fitur');
+
+// Jalur ini dulu tidak pernah meminta verify maupun read, dan tiap panggilan cuma
+// melihat satu fitur sehingga mustahil menghasilkan dependensi lintas fitur.
+// Terukur pada plan nyata: 55 task, verify 0/55, read 0/55, sisi lintas fitur 0.
+const TASK_LAIN = [
+  { code: 'T-01', title: 'Setup proyek', feature: null },
+  { code: 'T-02', title: 'Migrasi skema', feature: 'Janji Temu' }
+];
+
+await check('verify dan read ikut terbaca', () => {
+  const [t] = normalizeFeatureTasks(
+    [{ title: 'Query laporan', verify: 'php artisan test --filter=Laporan -> 3 lulus', read: ['docs/02-prd.md §Skema Data'] }],
+    { taskLain: TASK_LAIN }
+  );
+  return t.verify && t.read.length === 1 ? true : JSON.stringify(t);
+});
+
+await check('verifikasi dalam bahasa Indonesia juga diterima', () => {
+  const [t] = normalizeFeatureTasks([{ title: 'X', verifikasi: 'npm test' }], {});
+  return t.verify === 'npm test' ? true : JSON.stringify(t);
+});
+
+await check('dependensi ke task fitur lain diterima', () => {
+  const [t] = normalizeFeatureTasks([{ title: 'X', deps: ['T-02'] }], { taskLain: TASK_LAIN });
+  return eq(t.deps, ['T-02']);
+});
+
+await check('dependensi yang dikarang dibuang', () => {
+  const [t] = normalizeFeatureTasks([{ title: 'X', deps: ['T-99', 'T-01'] }], { taskLain: TASK_LAIN });
+  return eq(t.deps, ['T-01']);
+});
+
+await check('dependensi kembar dibuang', () => {
+  const [t] = normalizeFeatureTasks([{ title: 'X', deps: ['T-01', 't-01'] }], { taskLain: TASK_LAIN });
+  return eq(t.deps, ['T-01']);
+});
+
+await check('task tanpa judul dibuang', () =>
+  eq(normalizeFeatureTasks([{ title: '   ' }, { title: 'Sah' }], {}).map((t) => t.title), ['Sah']));
+
+await check('field yang hilang jadi bentuk kosong, bukan undefined', () => {
+  const [t] = normalizeFeatureTasks([{ title: 'X' }], {});
+  return Array.isArray(t.read) && Array.isArray(t.deps) && t.verify === '' ? true : JSON.stringify(t);
+});
+
+await check('bukan array tidak melempar', () => eq(normalizeFeatureTasks(null, {}), []));
+
+/* ------------------------------------------------------------- roadmap */
+
+head('urutan pengerjaan dari graf dependensi');
+
+// Dua fitur yang sama-sama MUST. Peta lama menaruh keduanya sebagai "Fase 1"
+// berdampingan, seolah bisa dikerjakan bersamaan. Kenyataannya Laporan tidak bisa
+// dimulai sebelum Janji selesai — dan itulah yang tidak bisa dikatakan pohon
+// kepemilikan, berapa pun rapinya.
+const RM_FITUR = [
+  { id: 'f1', title: 'Janji Temu', priority: 'MUST' },
+  { id: 'f2', title: 'Laporan Bulanan', priority: 'MUST' },
+  { id: 'f3', title: 'Pengingat', priority: 'SHOULD' }
+];
+const RT = (code, deps, featureId, status = 'todo') => ({ code, title: code, deps, featureId, status });
+const RM_TASK = [
+  RT('T-01', [], null),
+  RT('T-02', ['T-01'], null),
+  RT('T-03', ['T-02'], 'f1'),
+  RT('T-04', ['T-03'], 'f1'),
+  RT('T-05', ['T-03'], 'f1'),
+  RT('T-06', ['T-04', 'T-05'], 'f2'),
+  RT('T-07', ['T-06'], 'f2'),
+  RT('T-08', ['T-03'], 'f3')
+];
+
+await check('gelombang dihitung dari kedalaman dependensi', () => {
+  const { waves } = executionLayers(RM_TASK);
+  return eq(
+    waves.map((w) => w.map((t) => t.code)),
+    [['T-01'], ['T-02'], ['T-03'], ['T-04', 'T-05', 'T-08'], ['T-06'], ['T-07']]
+  );
+});
+
+await check('task tanpa dependensi ada di gelombang pertama', () =>
+  executionLayers(RM_TASK).level.get('T-01') === 0 ? true : 'T-01 bukan gelombang pertama');
+
+await check('dependensi ke kode yang tidak ada diabaikan', () => {
+  const { level } = executionLayers([RT('T-01', ['T-99'], null)]);
+  return level.get('T-01') === 0 ? true : `dapat ${level.get('T-01')}`;
+});
+
+await check('siklus tidak membuat perhitungan menggantung', () => {
+  const { waves } = executionLayers([RT('T-01', ['T-02'], null), RT('T-02', ['T-01'], null)]);
+  return waves.flat().length === 2 ? true : 'task hilang saat ada siklus';
+});
+
+await check('jalur kritis adalah rantai terpanjang', () =>
+  eq(criticalPath(RM_TASK), ['T-01', 'T-02', 'T-03', 'T-04', 'T-06', 'T-07']));
+
+await check('bobot pemblokir dihitung transitif', () => {
+  const b = blockingWeight(RM_TASK);
+  return b.get('T-01') === 7 && b.get('T-03') === 5 && b.get('T-07') === 0
+    ? true
+    : `T-01=${b.get('T-01')} T-03=${b.get('T-03')} T-07=${b.get('T-07')}`;
+});
+
+await check('sisi lintas fitur dikenali terpisah', () => {
+  const e = crossFeatureEdges(RM_TASK).map((x) => `${x.dari}->${x.ke}`);
+  return e.includes('T-04->T-06') && e.includes('T-03->T-08') && !e.includes('T-03->T-04')
+    ? true
+    : `dapat ${e.join(' ')}`;
+});
+
+await check('tonggak fitur memakai nomor gelombang, bukan tanggal', () => {
+  const m = featureMilestones({ features: RM_FITUR, tasks: RM_TASK });
+  const janji = m.find((x) => x.featureId === 'f1');
+  const laporan = m.find((x) => x.featureId === 'f2');
+  return janji.mulai === 3 && janji.selesai === 4 && laporan.mulai === 5 && laporan.selesai === 6
+    ? true
+    : `janji ${janji.mulai}-${janji.selesai}, laporan ${laporan.mulai}-${laporan.selesai}`;
+});
+
+await check('fitur yang menunggu fitur lain disebut namanya', () => {
+  const m = featureMilestones({ features: RM_FITUR, tasks: RM_TASK });
+  return eq(m.find((x) => x.featureId === 'f2').tertahanOleh, ['Janji Temu']);
+});
+
+await check('dua fitur MUST bisa punya gelombang mulai yang berbeda', () => {
+  const m = featureMilestones({ features: RM_FITUR, tasks: RM_TASK });
+  const must = m.filter((x) => x.priority === 'MUST').map((x) => x.mulai);
+  return new Set(must).size > 1 ? true : 'kedua fitur MUST dianggap mulai bersamaan';
+});
+
+await check('siap dikerjakan hanya yang seluruh dependensinya selesai', () => {
+  const r = buildRoadmap({
+    features: RM_FITUR,
+    tasks: [RT('T-01', [], null, 'done'), RT('T-02', ['T-01'], null), RT('T-03', ['T-02'], null)]
+  });
+  return eq(r.siap.map((t) => t.code), ['T-02']);
+});
+
+await check('task tertahan menyebut apa yang ditunggunya', () => {
+  const r = buildRoadmap({ features: RM_FITUR, tasks: RM_TASK });
+  return eq(r.tertahan.find((x) => x.code === 'T-06')?.menunggu, ['T-04', 'T-05']);
+});
+
+await check('dokumen roadmap memuat gelombang, jalur kritis, dan tonggak', () => {
+  const md = buildRoadmapDoc({ plan: { name: 'Uji' }, features: RM_FITUR, tasks: RM_TASK });
+  return /## Gelombang/.test(md) && /## Jalur kritis/.test(md) && /Kapan tiap fitur jadi utuh/.test(md)
+    ? true
+    : md.slice(0, 200);
+});
+
+await check('dokumen roadmap menolak mengarang satuan waktu', () => {
+  const md = buildRoadmapDoc({ plan: { name: 'Uji' }, features: RM_FITUR, tasks: RM_TASK });
+  return /\d+\s*(hari|minggu|bulan|jam)/i.test(md) ? 'dokumen menyebut satuan waktu' : true;
+});
+
+await check('dokumen roadmap menyebut dependensi lintas fitur', () => {
+  const md = buildRoadmapDoc({ plan: { name: 'Uji' }, features: RM_FITUR, tasks: RM_TASK });
+  return /Dependensi lintas fitur/.test(md) && /`T-06` menunggu `T-04`/.test(md) ? true : 'tidak disebut';
+});
+
+await check('plan tanpa task menghasilkan dokumen yang jujur, bukan kosong', () => {
+  const md = buildRoadmapDoc({ plan: { name: 'Uji' }, features: RM_FITUR, tasks: [] });
+  return /Belum ada task/.test(md) ? true : md.slice(0, 120);
+});
+
+// urutanAman() adalah topological sort, BUKAN pengelompokan per gelombang: dalam
+// satu putaran ia boleh mengeluarkan task yang baru jadi siap karena task sebelumnya
+// di putaran yang sama. Jadi nomor gelombang boleh turun di tengah daftar, dan itu
+// benar. Yang harus dijamin kedua fungsi ini cuma satu hal, dan inilah yang diuji.
+await check('gelombang dan urutanAman sama-sama menaruh dependensi lebih dulu', () => {
+  const { level } = executionLayers(RM_TASK);
+  const posisi = new Map(urutanAman(RM_TASK).map((c, i) => [c, i]));
+  for (const t of RM_TASK) {
+    for (const d of t.deps) {
+      if (posisi.get(d) >= posisi.get(t.code)) return `${d} keluar sesudah ${t.code} di urutanAman`;
+      if (level.get(d) >= level.get(t.code)) return `${d} segelombang atau sesudah ${t.code}`;
+    }
+  }
+  return true;
+});
+
+/* -------------------------------------------------- pemeriksaan silang */
+
+head('pemeriksaan silang antar bagian');
+
+// Satu PRD kecil yang sengaja memuat empat cacat nyata sekaligus empat jebakan
+// yang BUKAN cacat. Yang kedua sama pentingnya: laporan yang memuat temuan palsu
+// mengajari model bahwa daftar ini boleh tidak dipercaya.
+const SILANG_FLOWS = `## Alur Pengguna
+
+### Alur: Pesanan
+1. Kasir membuka /pesanan lalu menekan Simpan.
+
+## Daftar Halaman
+
+| Halaman | Rute | Siapa yang boleh akses | Muncul di alur mana |
+|---|---|---|---|
+| Pesanan | \`GET /pesanan\` | kasir | 1 Pesanan |
+| Laporan | \`GET /laporan\` | pemilik | — |
+| Tanpa Akses | tanpa rute — dirender dari \`resources/views/errors/403.blade.php\` | semua | 1 Pesanan |
+
+## Struktur Folder
+
+\`\`\`
+toko/
+├── app/
+│   ├── PesananController.php        # GET /pesanan, POST /pesanan
+│   └── LaporanController.php        # GET /laporan
+├── resources/views/errors/
+│   └── 403.blade.php
+└── public/
+    └── offline.html
+\`\`\`
+`;
+
+const SILANG_SCHEMA = `## Skema Data
+
+### pesanan
+
+| Kolom | Tipe | Nullable | Default | Keterangan |
+|---|---|---|---|---|
+| \`id\` | bigint | tidak | — | kunci |
+| \`total\` | int | tidak | 0 | jumlah |
+
+### Relasi
+- tidak ada.
+`;
+
+const SILANG_CONTRACT = `## Kontrak Teknis
+
+### Endpoint
+
+| Method | Path | Input | Output sukses | Error case |
+|---|---|---|---|---|
+| GET | \`/pesanan\` | — | HTML | — |
+| POST | \`/pesanan\` | body | 302 | VALIDATION_FAILED |
+| GET | \`/laporan\` | — | HTML | — |
+| GET | \`/struk\` | — | HTML | — |
+| GET | \`/offline.html\` | — | statis | — |
+
+Kolom yang dipakai: \`pesanan.total\` dan \`pesanan.diskon\`.
+Berkas pendukung: \`app/StrukService.php\`.
+Relasi yang sengaja tidak ada: \`pesanan.kasir_id\`.
+Pola penamaan migrasi: \`database/migrations/YYYY_MM_DD_HHMMSS_aksi.php\`.
+`;
+
+let SILANG = upsertSection('', 'flows', SILANG_FLOWS);
+SILANG = upsertSection(SILANG, 'schema', SILANG_SCHEMA);
+SILANG = upsertSection(SILANG, 'contract', SILANG_CONTRACT);
+
+const SILANG_STACK = `# Keputusan Teknis
+
+## Hal yang sengaja tidak dipakai
+- \`whatsapp-web.js\` — melanggar ToS.
+`;
+
+const temuanSilang = () => crosscheck({ prd: SILANG, stack: SILANG_STACK });
+const idTemuan = () => temuanSilang().temuan.map((t) => t.id).sort();
+const butirDari = (id) => temuanSilang().temuan.find((t) => t.id === id)?.butir || [];
+
+await check('rute di pohon terbaca beserta metodenya', () =>
+  eq([...ruteDiPohon(SILANG)].sort(), ['GET /laporan', 'GET /pesanan', 'POST /pesanan']));
+
+await check('rute di tabel Endpoint terbaca', () =>
+  eq([...ruteDiKontrak(SILANG)].sort(), ['GET /laporan', 'GET /offline.html', 'GET /pesanan', 'GET /struk', 'POST /pesanan']));
+
+await check('halaman "tanpa rute" tidak dianggap punya rute', () =>
+  eq([...ruteDiDaftarHalaman(SILANG)].sort(), ['GET /laporan', 'GET /pesanan']));
+
+await check('nama parameter rute dinetralkan sebelum dibandingkan', () =>
+  eq(normalRute('get', '/janji/{appointment}/ubah'), normalRute('GET', '/janji/{id}/ubah')));
+
+await check('endpoint tanpa berkas penanganan terdeteksi', () =>
+  eq(butirDari('endpoint-tanpa-berkas'), ['GET /struk']));
+
+await check('berkas statis tidak dituntut punya controller', () =>
+  butirDari('endpoint-tanpa-berkas').includes('GET /offline.html')
+    ? 'GET /offline.html seharusnya tidak dilaporkan'
+    : true);
+
+await check('berkas disebut tapi tak digambar terdeteksi', () =>
+  eq(butirDari('berkas-disebut-tak-digambar'), ['app/StrukService.php']));
+
+await check('pola penamaan berkas tidak dianggap berkas', () =>
+  butirDari('berkas-disebut-tak-digambar').some((b) => /YYYY/.test(b))
+    ? 'pola penamaan ikut dilaporkan'
+    : true);
+
+await check('berkas di bagian "sengaja tidak dipakai" tidak dilaporkan', () =>
+  butirDari('berkas-disebut-tak-digambar').some((b) => /whatsapp-web/.test(b))
+    ? 'berkas yang sengaja ditolak ikut dilaporkan'
+    : true);
+
+await check('berkas yang hanya disebut di baris "tanpa rute" tidak dilaporkan', () =>
+  butirDari('berkas-disebut-tak-digambar').some((b) => /403\.blade/.test(b))
+    ? '403.blade.php ikut dilaporkan padahal ada di pohon'
+    : true);
+
+await check('kolom yang tidak ada di Skema Data terdeteksi', () =>
+  eq(butirDari('kolom-tak-dikenal'), ['pesanan.diskon']));
+
+await check('kolom yang sengaja tidak ada tidak dilaporkan', () =>
+  butirDari('kolom-tak-dikenal').includes('pesanan.kasir_id')
+    ? 'rujukan bertanda "sengaja tidak ada" ikut dilaporkan'
+    : true);
+
+await check('halaman tanpa alur terdeteksi', () =>
+  eq(butirDari('halaman-tanpa-alur'), ['Laporan']));
+
+await check('tabel dan kolom Skema Data terbaca', () => {
+  const t = tabelDiSkema(SILANG);
+  return t.size === 1 && t.get('pesanan')?.has('total') ? true : `dapat ${[...t.keys()]}`;
+});
+
+await check('rujukan yang sebenarnya nama berkas tidak dianggap kolom', () =>
+  [...rujukanKolom('teks `public/sw.js` dan `caches.delete(1)` di sini').keys()].length === 0
+    ? true
+    : `dapat ${[...rujukanKolom('teks `public/sw.js` dan `caches.delete(1)` di sini').keys()]}`);
+
+await check('dokumen yang bersih menghasilkan laporan "tidak ada selisih"', () => {
+  let bersih = upsertSection('', 'flows', SILANG_FLOWS.replace('| Laporan | `GET /laporan` | pemilik | — |', '| Laporan | `GET /laporan` | pemilik | 1 Pesanan |'));
+  bersih = upsertSection(bersih, 'schema', SILANG_SCHEMA);
+  bersih = upsertSection(
+    bersih,
+    'contract',
+    SILANG_CONTRACT.replace('| GET | `/struk` | — | HTML | — |\n', '')
+      .replace(' dan `pesanan.diskon`', '')
+      .replace('Berkas pendukung: `app/StrukService.php`.\n', '')
+  );
+  const r = crosscheck({ prd: bersih, stack: SILANG_STACK });
+  return r.temuan.length === 0
+    ? /Tidak ada selisih/.test(laporanSilang({ prd: bersih, stack: SILANG_STACK }))
+      ? true
+      : 'laporan tidak menyatakan bersih'
+    : `masih ada temuan: ${r.temuan.map((t) => t.id).join(', ')}`;
+});
+
+await check('laporan menyuruh model menilai, bukan menghitung ulang', () => {
+  const l = laporanSilang({ prd: SILANG, stack: SILANG_STACK });
+  return /sudah dihitung/.test(l) && /JANGAN hitung ulang/.test(l) ? true : `dapat: ${l.slice(0, 120)}`;
+});
+
+await check('dokumen kosong tidak melempar dan tidak mengarang laporan', () =>
+  laporanSilang({ prd: '', stack: '' }) === '' ? true : 'dokumen kosong menghasilkan laporan');
+
+await check('id temuan stabil supaya bisa dibandingkan antar ronde', () =>
+  eq(idTemuan(), idTemuan()));
+
+// Kegagalan senyap yang sempat lolos ke produksi: buildCtx() menjalankan
+// stripMarkers() sebelum mengirim PRD ke prompt, jadi penanda <!-- rancang:contract -->
+// hilang. Seluruh pemeriksaan lalu membalas kosong TANPA error, dan tahap Audit
+// menulis "blok PEMERIKSAAN SILANG tidak dikirim" padahal laporannya tersusun benar
+// di sisi lain. Kekosongan yang terbaca sebagai "tidak ada selisih" adalah kebalikan
+// dari kebenarannya, jadi bentuk tanpa penanda wajib tetap bekerja.
+const TANPA_PENANDA = SILANG.replace(/<!-- \/?rancang:[a-z]+ -->\n?/g, '');
+
+await check('PRD tanpa penanda bagian tetap terbaca', () => {
+  const r = crosscheck({ prd: TANPA_PENANDA, stack: SILANG_STACK });
+  return r.ringkas.ruteKontrak > 0 && r.ringkas.tabel > 0
+    ? true
+    : `endpoint=${r.ringkas.ruteKontrak} tabel=${r.ringkas.tabel}`;
+});
+
+await check('temuan yang sama tetap ditemukan tanpa penanda', () => {
+  const dengan = crosscheck({ prd: SILANG, stack: SILANG_STACK }).temuan.map((t) => t.id).sort();
+  const tanpa = crosscheck({ prd: TANPA_PENANDA, stack: SILANG_STACK }).temuan.map((t) => t.id).sort();
+  return eq(tanpa, dengan);
+});
+
+await check('laporan tidak diam-diam kosong saat penanda hilang', () =>
+  laporanSilang({ prd: TANPA_PENANDA, stack: SILANG_STACK }).trim() ? true : 'laporan kosong');
 
 /* ------------------------------------------------------ pengurai fitur */
 
@@ -1052,6 +1462,53 @@ await check('duplikat dibuang', () => eq(normalizeEntry(['tasks', 'tasks']), ['t
 await check('string tunggal diterima', () => eq(normalizeEntry('brief'), ['brief']));
 await check('bukan array dan bukan string jadi kosong', () => eq(normalizeEntry(42), []));
 
+head('dampak dari dokumen yang disunting langsung');
+
+// Tiga jalur menulis PRD di luar pipeline: tambalan chat, simpan manual di tab
+// Dokumen, dan pemulihan versi. Sebelumnya tidak satu pun menandai apa-apa, jadi
+// Audit dan Task tetap terkunci sambil mengaku sejalan dengan PRD yang berubah.
+
+await check('berkas PRD tanpa sebutan bagian berarti seluruh bagian', () =>
+  eq(dokumenDari('docs/02-prd.md'), ['prd:features', 'prd:flows', 'prd:schema', 'prd:contract']));
+
+await check('bagian PRD yang disebut saja yang dianggap berubah', () =>
+  eq(dokumenDari('docs/02-prd.md', ['contract']), ['prd:contract']));
+
+await check('berkas turunan yang disusun kode tidak membasikan apa pun', () =>
+  eq(
+    [
+      ...dokumenDari('docs/07-lock.md'),
+      ...dokumenDari('docs/00-status.md'),
+      ...dokumenDari('docs/tasks.json'),
+      ...dokumenDari('docs/08-rincian.md')
+    ],
+    []
+  ));
+
+await check('menyunting Kontrak membasikan Audit, Task, dan Aturan Agent', () =>
+  eq(impactOfDocs(['prd:contract']), ['design', 'audit', 'tasks', 'agentkit']));
+
+await check('tahap yang menulis dokumennya sendiri tidak ikut basi', () =>
+  impactOfDocs(['prd:contract']).includes('contract') ? 'contract ikut ditandai basi' : true);
+
+await check('menyunting brief merambat sampai ke ujung', () => {
+  const basi = impactOfDocs(['brief']);
+  return basi.includes('stack') && basi.includes('tasks') && basi.includes('agentkit')
+    ? true
+    : `dapat ${basi.join(', ')}`;
+});
+
+await check('menyunting daftar task hanya membasikan Aturan Agent', () =>
+  eq(impactOfDocs(['tasks']), ['agentkit']));
+
+await check('dokumen kosong tidak membasikan apa pun', () => eq(impactOfDocs([]), []));
+
+await check('hasilnya selalu berurutan sesuai urutan tahap', () => {
+  const basi = impactOfDocs(['prd:features']);
+  const urut = [...basi].sort((a, b) => URUTAN.indexOf(a) - URUTAN.indexOf(b));
+  return eq(basi, urut);
+});
+
 head('ringkasan dampak untuk pengguna');
 
 await check('memisahkan yang diminta dari yang ikut terbawa', () => {
@@ -1459,6 +1916,63 @@ const STAGE_SIAP = [
 await check('plan tanpa blocker dan punya task dinyatakan siap', () => {
   const md = buildStatus({
     stages: STAGE_SIAP,
+    findings: [],
+    counts: { features: 3, subfeatures: 5, tasks: 12, done: 0 },
+    tasksBerverifikasi: 12
+  });
+  return /## SIAP DIKERJAKAN/.test(md) ? true : md.slice(0, 200);
+});
+
+// Tahap terkunci yang masukannya sudah berubah bukan tahap yang selesai — ia
+// tahap yang kebetulan belum diperiksa ulang. Terukur pada plan nyata: `flows`
+// dan `design` duduk sebagai locked SEKALIGUS basi, dan plan tetap melaju.
+await check('plan dengan tahap basi dinyatakan belum siap', () => {
+  const md = buildStatus({
+    stages: [
+      { id: 'brief', title: 'Brief', status: 'locked' },
+      { id: 'tasks', title: 'Task', status: 'locked', stale: true }
+    ],
+    findings: [],
+    counts: { features: 3, subfeatures: 5, tasks: 12, done: 0 },
+    tasksBerverifikasi: 12
+  });
+  return /## BELUM SIAP DIKERJAKAN/.test(md) && /ditandai basi/.test(md) ? true : md.slice(0, 300);
+});
+
+await check('tahap basi disebut namanya di bagian "Yang menghalangi"', () => {
+  const md = buildStatus({
+    stages: [
+      { id: 'brief', title: 'Brief', status: 'locked' },
+      { id: 'tasks', title: 'Task', status: 'locked', stale: true }
+    ],
+    findings: [],
+    counts: { tasks: 5 }
+  });
+  const bagian = md.split('### Yang menghalangi')[1]?.split('##')[0] || '';
+  return /Task/.test(bagian) ? true : `dapat: ${bagian.slice(0, 200)}`;
+});
+
+// Daftar task yang terpotong di ekornya kehilangan Verifikasi dan Acceptance
+// criteria task terakhirnya, dan sebelumnya itu tetap dinyatakan SIAP.
+await check('plan dengan tahap yang jawabannya terpotong dinyatakan belum siap', () => {
+  const md = buildStatus({
+    stages: [
+      { id: 'brief', title: 'Brief', status: 'locked' },
+      { id: 'tasks', title: 'Task', status: 'locked', truncated: true }
+    ],
+    findings: [],
+    counts: { features: 3, subfeatures: 5, tasks: 12, done: 0 },
+    tasksBerverifikasi: 12
+  });
+  return /## BELUM SIAP DIKERJAKAN/.test(md) && /terpotong batas panjang/.test(md) ? true : md.slice(0, 300);
+});
+
+await check('tahap sehat dan tidak basi tetap boleh dinyatakan siap', () => {
+  const md = buildStatus({
+    stages: [
+      { id: 'brief', title: 'Brief', status: 'locked', stale: false, truncated: false },
+      { id: 'tasks', title: 'Task', status: 'locked', stale: false, truncated: false }
+    ],
     findings: [],
     counts: { features: 3, subfeatures: 5, tasks: 12, done: 0 },
     tasksBerverifikasi: 12

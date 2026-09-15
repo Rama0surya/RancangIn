@@ -490,6 +490,11 @@ h3 {
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   fill: var(--ink);
+  /* Bawaan React Flow 26px, di bawah ambang sasaran sentuh 28px yang dijaga
+     scripts/ui-check.mjs. Berlaku untuk kedua peta, karena keduanya memakai
+     <Controls> yang sama. */
+  width: 28px;
+  height: 28px;
 }
 .react-flow__controls-button:hover {
   background: var(--raised);

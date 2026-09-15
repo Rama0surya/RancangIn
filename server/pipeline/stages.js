@@ -14,10 +14,12 @@ import {
   changeClassifier
 } from './prompts.js';
 import { laporanEars } from './ears.js';
+import { laporanSilang } from './crosscheck.js';
 import { repoBlock } from './repo.js';
-import { impactOf, releasable, isApplied, normalizeEntry } from './change.js';
-import { openChange, clearStale, staleStages, closeChange } from './change-store.js';
+import { impactOf, impactOfDocs, releasable, isApplied, normalizeEntry, MENULIS } from './change.js';
+import { openChange, clearStale, staleStages, closeChange, markStale } from './change-store.js';
 import { buildLock } from './lock.js';
+import { CFG } from '../config.js';
 import { extractJson } from '../llm/json.js';
 import { streamTier, completeTier } from '../llm/router.js';
 import {
@@ -67,7 +69,7 @@ export function ensureStages(planId) {
 
 export function stageStates(planId) {
   const rows = all(
-    'SELECT stage_id, status, model, updated_at, stale FROM plan_stages WHERE plan_id = ?',
+    'SELECT stage_id, status, model, updated_at, stale, truncated FROM plan_stages WHERE plan_id = ?',
     planId
   );
   const map = Object.fromEntries(rows.map((r) => [r.stage_id, r]));
@@ -82,6 +84,9 @@ export function stageStates(planId) {
       // Dokumennya tetap terbaca dan kuncinya tetap terpasang; ini penanda supaya
       // kamu tahu mana yang perlu diperiksa, bukan perintah mengulang.
       stale: Boolean(row.stale),
+      // Jawaban model terpotong batas panjang. Ikut menentukan vonis kesiapan,
+      // bukan sekadar notifikasi sekilas yang hilang begitu halaman berpindah.
+      truncated: Boolean(row.truncated),
       open: s.needs.every((n) => map[n]?.status === 'locked')
     };
   }
@@ -95,9 +100,12 @@ export const gateOpen = (planId, stage) => {
 
 function setStage(planId, stageId, patch) {
   run(
-    'UPDATE plan_stages SET status = COALESCE(?, status), model = COALESCE(?, model), updated_at = ? WHERE plan_id = ? AND stage_id = ?',
+    `UPDATE plan_stages SET status = COALESCE(?, status), model = COALESCE(?, model),
+       truncated = COALESCE(?, truncated), updated_at = ?
+     WHERE plan_id = ? AND stage_id = ?`,
     patch.status ?? null,
     patch.model ?? null,
+    patch.truncated === undefined ? null : patch.truncated ? 1 : 0,
     nowIso(),
     planId,
     stageId
@@ -262,6 +270,10 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     throw new Error(`Tahap "${stage.title}" masih terkunci. Selesaikan dan kunci dulu: ${missing}.`);
   }
 
+  // Status tahap SEBELUM dijalankan. Dipakai di bawah untuk memutuskan apakah
+  // kuncinya boleh dipertahankan; sesudah tahapnya jalan, nilainya sudah berubah.
+  const sebelumnya = stageStates(plan.id)[stageId]?.status;
+
   const ctx = buildCtx(plan);
   const extra = contextBlock(plan.id);
 
@@ -281,11 +293,27 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     return runInterview({ plan, mode, emit, signal, userId, ctx, extra: joinBlok(prinsip, kode, extra) });
   }
 
-  // Tahap Audit menerima daftar butir yang belum berbentuk EARS sudah jadi. Dihitung
-  // KODE, bukan diserahkan ke model: mendeteksi bentuk kalimat adalah pekerjaan yang
-  // punya jawaban pasti, dan model yang diminta "cari yang belum berbentuk EARS"
-  // akan melewatkan sebagian sekaligus mengarang sebagian.
+  // Tahap Audit menerima dua daftar yang SUDAH dihitung kode, bukan diserahkan ke
+  // model: bentuk kalimat EARS, dan selisih antar bagian dokumen. Keduanya punya
+  // jawaban pasti, dan model yang diminta mencarinya sendiri akan melewatkan
+  // sebagian sekaligus mengarang sebagian.
+  //
+  // Pemeriksaan silang khususnya mengubah sifat gerbang ini. Sebelumnya temuan
+  // jenis "berkas X disebut tapi tidak ada di pohon" lahir dari undian model, jadi
+  // ia berganti-ganti tiap kali sebuah tahap dijalankan ulang — terukur empat ronde
+  // berturut-turut tanpa pernah konvergen. Sekarang ia turunan pasti dari isi
+  // dokumen: selama dokumennya tidak berubah, temuannya juga tidak.
   const ears = stageId === 'audit' ? laporanEars(ctx.prd) : '';
+  // PRD MENTAH, bukan ctx.prd. buildCtx menjalankan stripMarkers() sehingga penanda
+  // <!-- rancang:contract --> hilang — dan crosscheck membaca bagian lewat penanda
+  // itu. Memberinya ctx.prd membuat seluruh pemeriksaan membalas kosong TANPA
+  // error, dan tahap Audit menulis "blok PEMERIKSAAN SILANG tidak dikirim" sementara
+  // laporannya sebenarnya tersusun dengan benar di sisi lain. Kegagalan senyap yang
+  // hanya terlihat kalau keluaran auditnya dibaca sampai bagian itu.
+  const silang =
+    stageId === 'audit'
+      ? laporanSilang({ prd: readDoc(plan.id, 'docs/02-prd.md'), stack: ctx.stack })
+      : '';
 
   let messages;
 
@@ -307,7 +335,7 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
       { role: 'user', content: joinBlok(prinsip, kode, refineInstruction(current, message.trim()), extra) }
     ];
   } else {
-    messages = [{ role: 'user', content: joinBlok(prinsip, kode, stage.first(ctx), extra, ears) }];
+    messages = [{ role: 'user', content: joinBlok(prinsip, kode, stage.first(ctx), extra, ears, silang) }];
   }
 
   emit('start', { stage: stageId, mode, tier: stage.tier });
@@ -320,6 +348,23 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     tier: stage.tier,
     system: stage.system,
     messages,
+    // Anggaran token per tahap, bukan satu angka untuk semuanya.
+    //
+    // Terukur: tahap Audit membalas isi KOSONG pada empat dari tujuh kali dijalankan,
+    // dan dua kali di antaranya sampai kehabisan jatah ulang sehingga tahapnya gagal
+    // total. Karena Audit gerbang keras, kegagalannya menghentikan Task, Aturan Agent,
+    // dan seluruh dekomposisi — plan-nya tidak pernah selesai.
+    //
+    // Sebabnya bukan modelnya, melainkan bentuk pekerjaannya: Audit adalah prompt
+    // terpanjang di aplikasi ini (brief + stack + PRD 90 ribu karakter) dan menuntut
+    // penalaran panjang sebelum menulis. Porsi berpikirnya terukur berayun antara
+    // 13.181 dan 25.073 token pada prompt yang sama persis. Dengan satu anggaran untuk
+    // semua tahap, ayunan atas itu memakan seluruh jatah dan tidak menyisakan jawaban.
+    //
+    // Dinyatakan sebagai PENGALI, bukan angka mati: ia ikut naik-turun bersama
+    // MAX_TOKENS yang dipasang admin, jadi tidak ada satu pun angka yang harus
+    // ditebak ulang saat gateway atau modelnya diganti.
+    maxTokens: Math.round(CFG.maxTokens * (stage.budget || 1)),
     signal,
     purpose: `stage:${stageId}`,
     planId: plan.id,
@@ -361,6 +406,7 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
   // untuk isi yang sama persis — sinyal yang sudah ada sejak riwayat dokumen
   // dibangun, dan ternyata sinyal itu juga yang memotong rambatan basi.
   let dokumenBerubah = true;
+  let kunciDipertahankan = false;
 
   tx(() => {
     if (stage.mode === 'chat') {
@@ -385,10 +431,41 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
       writeDoc(plan.id, 'AGENTS.md', agentsPointer(plan.name), { source: jejak.source });
     }
 
-    setStage(plan.id, stageId, { status: 'draft', model: usedModel });
+    // Revisi TIDAK membuang kunci; penulisan ulang dari nol membuangnya.
+    //
+    // Bedanya nyata bagi pengguna. `refine` adalah perubahan yang dia sebutkan
+    // sendiri kalimat per kalimat, jadi hasilnya sudah dia setujui di muka —
+    // menurunkannya jadi draf hanya menutup gerbang tahap berikutnya tanpa alasan.
+    // Terukur pada uji nyata: merevisi Kontrak Teknis membuat perintah berikutnya
+    // membalas "Tahap Audit masih terkunci. Selesaikan dan kunci dulu: Kontrak
+    // Teknis" — kesalahan yang muncul satu langkah setelah penyebabnya, di tempat
+    // yang salah, dan tanpa satu pun petunjuk di titik revisi. Itu jalur perbaikan
+    // yang paling sering dipakai, karena gerbang audit memulangkan orang ke sana.
+    //
+    // `run` tetap menurunkan jadi draf: menulis ulang seluruh bagian dari nol
+    // menghasilkan dokumen yang belum pernah dibaca siapa pun.
+    kunciDipertahankan = mode === 'refine' && sebelumnya === 'locked';
+    setStage(plan.id, stageId, {
+      status: kunciDipertahankan ? 'locked' : 'draft',
+      model: usedModel,
+      truncated: finish === 'length'
+    });
   });
 
   const perubahan = tandaiSelesai(plan.id, stageId, dokumenBerubah);
+
+  // Tahap sesudahnya membaca dokumen yang barusan berubah, jadi isinya belum tentu
+  // sejalan lagi. Sebelumnya ini HANYA terjadi lewat alur "Minta perubahan";
+  // menjalankan ulang sebuah tahap secara langsung tidak menandai apa pun, dan
+  // Audit yang sudah terkunci tetap mengaku sejalan dengan PRD yang sudah berubah.
+  let basiBaru = [];
+  if (dokumenBerubah) {
+    const ditulis = stage.section ? [`prd:${stage.section}`] : MENULIS[stageId] || [];
+    basiBaru = markStale(
+      plan.id,
+      impactOfDocs(ditulis).filter((t) => t !== stageId)
+    );
+  }
 
   emit('done', {
     stage: stageId,
@@ -397,6 +474,8 @@ export async function runStage({ plan, stageId, mode = 'run', message = '', emit
     model: usedModel,
     truncated: finish === 'length',
     change: perubahan,
+    lockKept: kunciDipertahankan,
+    stale: basiBaru,
     stages: stageStates(plan.id)
   });
 

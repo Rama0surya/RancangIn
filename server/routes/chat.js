@@ -9,7 +9,7 @@ import { openSse } from '../lib/sse.js';
 import { requireUser } from '../auth.js';
 import { all, run, newId, nowIso } from '../db.js';
 import { planFor, contextItems, addContextItem, updateContextItem, deleteContextItem, touchPlan } from '../store.js';
-import { readDoc, writeDoc, upsertSection, readSection, stripMarkers, contextBlock } from '../pipeline/documents.js';
+import { readDoc, writeDoc, upsertSection, readSection, stripMarkers, contextBlock, tandaiBasiSetelahSunting } from '../pipeline/documents.js';
 import { streamTier } from '../llm/router.js';
 import { publicMessage } from '../llm/messages.js';
 import { publish } from '../lib/bus.js';
@@ -227,7 +227,13 @@ function applyPatches(planId, raw) {
     applied.push(section);
   }
 
-  if (applied.length) writeDoc(planId, 'docs/02-prd.md', doc, { source: 'chat' });
+  if (applied.length) {
+    writeDoc(planId, 'docs/02-prd.md', doc, { source: 'chat' });
+    // Tambalan chat mengubah PRD sama nyatanya dengan menjalankan ulang sebuah
+    // tahap. Tanpa baris ini, Audit dan Task tetap terkunci dan tetap mengaku
+    // sejalan dengan PRD yang sudah bukan PRD itu lagi.
+    tandaiBasiSetelahSunting(planId, 'docs/02-prd.md', applied);
+  }
 
   const visible = raw.replace(PATCH_RE, '').replace(/:::prd-patch[\s\S]*$/, '').trim();
   return { visible, applied };

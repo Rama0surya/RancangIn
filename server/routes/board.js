@@ -43,7 +43,8 @@ import { completeTier } from '../llm/router.js';
 import { extractJson } from '../llm/json.js';
 import { JENIS, buildSuggestPrompt, normalizeSuggestion, ringkasPerubahan } from '../pipeline/suggest.js';
 import { parseFeatures, parseTasks, matchTasksToFeatures, generateSubfeatures, generateTasksForFeature } from '../pipeline/decompose.js';
-import { normalizeGraph } from '../pipeline/graph.js';
+import { normalizeGraph, readyTasks } from '../pipeline/graph.js';
+import { roadmapRingkas } from '../pipeline/roadmap.js';
 import { run, nowIso } from '../db.js';
 
 /** Ambil plan dari id fitur, sekalian memeriksa hak akses. */
@@ -59,6 +60,23 @@ function viaTask(user, taskId) {
   if (!row) throw notFound('Task tidak ditemukan');
   const plan = planFor(user, row.plan_id);
   return { plan, task: taskById(plan.id, taskId) };
+}
+
+/**
+ * Dependensi yang belum selesai saat sebuah task hendak ditandai maju.
+ *
+ * Mengembalikan daftar, bukan melempar. Dependensi adalah urutan yang DISARANKAN
+ * dokumen, bukan hukum: kadang orang memang tahu lebih baik, dan memblokirnya
+ * berarti memaksa mereka berbohong pada papan sendiri supaya bisa lanjut. Yang
+ * salah adalah diam — sebelumnya papan Kanban, PATCH, bulk-status, dan CLI
+ * semuanya menerima `done` tanpa sepatah kata pun, jadi satu-satunya gunanya
+ * dependensi tinggal label kecil di kartu.
+ */
+function dependensiBelumSelesai(planId, task, status) {
+  if (status !== 'done' && status !== 'doing') return [];
+  const semua = tasksOf(planId);
+  const map = new Map(semua.map((t) => [t.code, t.status]));
+  return (task.deps || []).filter((d) => map.has(d) && map.get(d) !== 'done');
 }
 
 const planFromQuery = (user, url) => {
@@ -323,6 +341,7 @@ export function register(router) {
         verify: t.verify,
         files: t.files,
         deps: t.deps,
+        read: t.read,
         acceptance: t.acceptance
       };
       kodeSendiri = t.code;
@@ -385,7 +404,27 @@ export function register(router) {
     }
 
     const plan = planFromQuery(user, url);
-    json(res, 200, { tasks: tasksOf(plan.id), counts: taskCounts(plan.id) });
+    const tasks = tasksOf(plan.id);
+
+    // Kesiapan dihitung SEKALI di sini, lalu dipakai layar maupun CLI.
+    //
+    // Sebelumnya readyTasks() di pipeline/graph.js diekspor dan diuji tapi tidak
+    // pernah dipanggil siapa pun, sementara `rancang next` menulis ulang logikanya
+    // sendiri di cli/rancang.mjs. Dua salinan aturan yang sama adalah dua salinan
+    // yang bisa berbeda — dan layar tidak punya satu pun dari keduanya, jadi papan
+    // Kanban tidak bisa membedakan "belum dikerjakan" dari "belum BOLEH dikerjakan".
+    const status = new Map(tasks.map((t) => [t.code, t.status]));
+    const siap = new Set(readyTasks(tasks).map((t) => t.code));
+
+    json(res, 200, {
+      tasks: tasks.map((t) => ({
+        ...t,
+        ready: siap.has(t.code),
+        blockedBy: t.status === 'todo' ? (t.deps || []).filter((d) => status.get(d) !== 'done') : []
+      })),
+      counts: taskCounts(plan.id),
+      roadmap: roadmapRingkas({ features: featuresOf(plan.id), tasks })
+    });
   });
 
   /**
@@ -399,11 +438,21 @@ export function register(router) {
 
     if (featureId) {
       const { plan, feature } = viaFeature(user, featureId);
-      const existing = tasksOf(plan.id);
+      // Seluruh task plan ini, BUKAN cuma kodenya. Judul dan nama fiturnya ikut
+      // supaya model bisa menyatakan dependensi lintas fitur — tanpa itu, tiap
+      // panggilan hanya melihat satu fitur dan mustahil menghasilkan satu pun sisi
+      // lintas fitur. Terukur: 55 task, 19 dependensi, semuanya di dalam fitur
+      // sendiri, dan peta urutan pengerjaan jadi rata tanpa arti.
+      const namaFitur = new Map(featuresOf(plan.id).map((f) => [f.id, f.title]));
+      const taskLain = tasksOf(plan.id).map((t) => ({
+        code: t.code,
+        title: t.title,
+        feature: namaFitur.get(t.featureId) || null
+      }));
       const { items, model } = await generateTasksForFeature({
         plan,
         feature,
-        existingCodes: existing.map((t) => t.code),
+        taskLain,
         userId: user.id
       });
       if (!items.length) throw badRequest('Model tidak menghasilkan task yang bisa dipakai');
@@ -467,10 +516,18 @@ export function register(router) {
 
   router.patch('/api/plan/tasks/:id', async (req, res, { params }) => {
     const user = requireUser(req);
-    const { plan } = viaTask(user, params.id);
-    const task = updateTask(plan.id, params.id, await readJson(req));
+    const { plan, task: sebelum } = viaTask(user, params.id);
+    const patch = await readJson(req);
+    const menunggu = patch.status ? dependensiBelumSelesai(plan.id, sebelum, patch.status) : [];
+    const task = updateTask(plan.id, params.id, patch);
     publish(plan.id, 'tasks.changed', { id: task.id, status: task.status });
-    json(res, 200, { task, counts: taskCounts(plan.id) });
+    json(res, 200, {
+      task,
+      counts: taskCounts(plan.id),
+      warning: menunggu.length
+        ? `${sebelum.code} ditandai ${patch.status} padahal ${menunggu.join(', ')} belum selesai.`
+        : null
+    });
   });
 
   router.del('/api/plan/tasks/:id', (req, res, { params }) => {
@@ -546,8 +603,15 @@ export function register(router) {
     const task = taskByCode(plan.id, code);
     if (!task) throw notFound(`Task ${code} tidak ada di plan ini`);
 
+    const menunggu = dependensiBelumSelesai(plan.id, task, status);
     const updated = updateTask(plan.id, task.id, { status, note: note ?? '', via: 'cli' });
     publish(plan.id, 'tasks.changed', { id: updated.id, status: updated.status, via: 'cli' });
-    json(res, 200, { task: updated, counts: taskCounts(plan.id) });
+    json(res, 200, {
+      task: updated,
+      counts: taskCounts(plan.id),
+      warning: menunggu.length
+        ? `${task.code} ditandai ${status} padahal ${menunggu.join(', ')} belum selesai.`
+        : null
+    });
   });
 }

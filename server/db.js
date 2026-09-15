@@ -421,6 +421,25 @@ const MIGRATIONS = [
     -- dijalankan ulang — bukan sistem yang memutuskan dengan menghapus semuanya.
     ALTER TABLE plan_stages ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
     `
+  },
+
+  {
+    id: 10,
+    name: 'tahap-terpotong',
+    sql: `
+    -- Apakah jawaban model pada tahap ini terpotong batas panjang.
+    --
+    -- Sebelumnya ini cuma notifikasi sekilas di layar: 'truncated' diteruskan ke
+    -- browser, ditampilkan sebagai toast, lalu hilang. Tidak disimpan, dan tidak
+    -- dihitung oleh vonis kesiapan.
+    --
+    -- Akibatnya justru pada berkas yang paling penting. docs/03-tasks.md yang
+    -- terpotong di ekornya menghasilkan task terakhir tanpa Verifikasi dan tanpa
+    -- Acceptance criteria — dan plan-nya tetap dinyatakan SIAP DIKERJAKAN, karena
+    -- yang dihitung hanya jumlah blocker, jumlah task, dan tahap yang belum
+    -- terkunci. Kolom ini yang membuat keadaan itu bisa dilihat dan dihitung.
+    ALTER TABLE plan_stages ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
+    `
   }
 ];
 

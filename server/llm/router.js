@@ -427,7 +427,15 @@ export async function* streamTier({
   //
   // Hanya untuk kode 'empty'. Kuota habis, kunci ditolak, atau body ditolak tidak
   // akan berubah hasilnya kalau diulang — mengulangnya cuma membuang waktu pemakai.
-  const SEKALI_LAGI = 1;
+  //
+  // Angkanya dinaikkan dari 1 jadi 2 setelah diukur pada plan nyata: dari tujuh kali
+  // tahap Audit dijalankan, EMPAT membalas kosong. Dua diselamatkan ulangan pertama,
+  // dua lagi kosong dua kali beruntun dan gagal total — dan karena Audit gerbang keras,
+  // kedua kegagalan itu menghentikan seluruh pipeline. Pada undian dengan peluang
+  // gagal sebesar itu, satu ulangan saja meninggalkan terlalu banyak plan mati di
+  // tengah jalan. Ulangan tetap memakai MODEL YANG SAMA, jadi ini tidak melanggar
+  // mode strict, dan tetap hanya untuk 'empty'.
+  const ULANG_KOSONG_MAKS = 2;
   let ulangKosong = 0;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -469,7 +477,7 @@ export async function* streamTier({
 
       logUsage({ userId, planId, tier, model, purpose, usage: null, ok: false });
 
-      if (err.code === 'empty' && ulangKosong < SEKALI_LAGI) {
+      if (err.code === 'empty' && ulangKosong < ULANG_KOSONG_MAKS) {
         ulangKosong++;
         // Sengaja TIDAK memanggil markFail: model ini tidak sedang bermasalah, dan
         // mendinginkannya justru membuat percobaan ulang di bawah ikut terhalang.

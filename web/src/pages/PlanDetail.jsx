@@ -21,12 +21,13 @@ import { get, post, patch, del, streamPost } from '../lib/api.js';
 import { subscribe } from '../lib/api.js';
 import { relativeTime } from '../lib/format.js';
 import { TASK_STATUS_LABEL } from '../lib/doc.js';
-import { Spinner, Tabs, Confirm, Modal, CopyButton, FullPageMessage } from '../components/ui.jsx';
+import { Spinner, Tabs, Confirm, Modal, CopyButton, FullPageMessage, cx } from '../components/ui.jsx';
 import StagesView from '../components/StagesView.jsx';
 import DocsPane from '../components/DocsPane.jsx';
 import FeaturesPane from '../components/FeaturesPane.jsx';
 import KanbanBoard from '../components/KanbanBoard.jsx';
 import RoadmapFlow from '../components/RoadmapFlow.jsx';
+import ExecutionFlow from '../components/ExecutionFlow.jsx';
 import NodeInspector from '../components/NodeInspector.jsx';
 import FindingsBanner, { pesanPerbaikan } from '../components/FindingsBanner.jsx';
 import ContextPane from '../components/ContextPane.jsx';
@@ -77,7 +78,16 @@ export default function PlanDetail() {
         get(`/api/plan/features/list?planId=${planId}`),
         get(`/api/plan/tasks/list?planId=${planId}`)
       ]);
-      return { features: f.features, subfeatures: f.subfeatures, tasks: t.tasks, counts: t.counts };
+      return {
+        features: f.features,
+        subfeatures: f.subfeatures,
+        tasks: t.tasks,
+        counts: t.counts,
+        // Gelombang, jalur kritis, bobot pemblokir, dan tonggak per fitur —
+        // dihitung server dari graf dependensi, jadi gambar di layar dan
+        // docs/09-roadmap.md mustahil menyebut urutan yang berbeda.
+        roadmap: t.roadmap
+      };
     }
   });
 
@@ -132,6 +142,8 @@ export default function PlanDetail() {
   // penangan di bawah menyegarkan papan supaya gambar dan dokumen rincian yang
   // ikut tersusun ulang di server selalu sejalan dengan yang tampil.
   const [pilih, setPilih] = useState(null); // { kind, id } node yang sedang dibuka
+  // Pandangan peta: urutan eksekusi (bawaan) atau struktur kepemilikan.
+  const [petaView, setPetaView] = useState('urutan');
 
   const selectNode = useCallback((sel) => setPilih(sel), []);
 
@@ -552,27 +564,77 @@ export default function PlanDetail() {
 
         {view === 'roadmap' && (
           <>
-            {/* Sub-fitur adalah lapisan yang membuat roadmap berguna, dan
-                memecahnya sekali jalan lebih masuk akal daripada tujuh klik
-                terpisah. Terukur murah: satu panggilan sekitar 7.000 token. */}
+            {/* Dua pandangan, dan pemisahannya disengaja.
+                "Urutan" menjawab kapan sesuatu boleh dikerjakan — itu pekerjaan
+                roadmap. "Struktur" menjawab sesuatu terdiri dari apa saja, dan ia
+                tempat terbaik untuk memetakan task ke sub-fitur. Sebelumnya hanya
+                yang kedua ada, dan ia dipanggil "Roadmap" padahal tidak punya satu
+                pun garis yang berarti "yang ini harus selesai dulu". */}
             <div className="mb-3 flex flex-wrap items-center gap-2">
-              <button type="button" className="btn btn-ghost" onClick={pecahSemua} disabled={Boolean(pecah)}>
-                {pecah ? <Loader2 size={14} className="animate-spin" /> : <ListChecks size={14} />}
-                {pecah
-                  ? pecah.total
-                    ? `Memecah ${pecah.index}/${pecah.total} — ${pecah.feature}`
-                    : 'Menyiapkan…'
-                  : 'Pecah semua fitur jadi sub-fitur'}
-              </button>
-              <button type="button" className="btn btn-quiet" onClick={addFeature}>
-                <Plus size={14} />
-                Tambah fitur
-              </button>
+              <div className="flex rounded-lg border border-line p-0.5">
+                {[
+                  ['urutan', 'Urutan eksekusi'],
+                  ['struktur', 'Struktur']
+                ].map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setPetaView(id)}
+                    className={cx(
+                      'flex min-h-7 items-center rounded-md px-2.5 text-xs transition-colors',
+                      petaView === id ? 'bg-raised font-medium text-ink' : 'text-muted hover:text-ink'
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {petaView === 'struktur' && (
+                <>
+                  <button type="button" className="btn btn-ghost" onClick={pecahSemua} disabled={Boolean(pecah)}>
+                    {pecah ? <Loader2 size={14} className="animate-spin" /> : <ListChecks size={14} />}
+                    {pecah
+                      ? pecah.total
+                        ? `Memecah ${pecah.index}/${pecah.total} — ${pecah.feature}`
+                        : 'Menyiapkan…'
+                      : 'Pecah semua fitur jadi sub-fitur'}
+                  </button>
+                  <button type="button" className="btn btn-quiet" onClick={addFeature}>
+                    <Plus size={14} />
+                    Tambah fitur
+                  </button>
+                </>
+              )}
+
               <span className="text-xs text-faint">
-                Klik judul node mana pun untuk menyuntingnya · pindahkan task lewat pilihan di barisnya
+                {petaView === 'urutan'
+                  ? 'Kolom = gelombang pengerjaan · garis = dependensi sungguhan · kuning = lintas fitur'
+                  : 'Klik judul node mana pun untuk menyuntingnya · pindahkan task lewat pilihan di barisnya'}
               </span>
             </div>
 
+            {petaView === 'urutan' ? (
+              <ExecutionFlow
+                features={board.features}
+                tasks={board.tasks}
+                roadmap={board.roadmap}
+                terpilih={pilih}
+                onSelect={selectNode}
+                panel={
+                  nodeTerpilih && (
+                    <NodeInspector
+                      node={nodeTerpilih}
+                      onClose={() => setPilih(null)}
+                      onSave={saveNode}
+                      onDelete={deleteNode}
+                      onSuggest={suggestNode}
+                      onAddChild={nodeTerpilih.kind === 'task' ? undefined : addAnak}
+                    />
+                  )
+                }
+              />
+            ) : (
             <RoadmapFlow
               plan={{ ...plan, counts: board.counts }}
               features={board.features}
@@ -598,6 +660,7 @@ export default function PlanDetail() {
                 )
               }
             />
+            )}
           </>
         )}
 

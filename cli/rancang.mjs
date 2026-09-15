@@ -225,7 +225,7 @@ async function cmdStatus(rest, flags, status) {
   const code = (rest[0] || '').toUpperCase();
   if (!code) die(`Sebutkan kode task-nya, misalnya: rancang ${status === 'doing' ? 'start' : status} T-01`);
 
-  const { task, counts } = await call('POST', '/api/plan/tasks/status-by-code', {
+  const { task, counts, warning } = await call('POST', '/api/plan/tasks/status-by-code', {
     planId,
     code,
     status,
@@ -234,6 +234,9 @@ async function cmdStatus(rest, flags, status) {
 
   const label = { doing: 'dikerjakan', done: 'selesai', failed: 'gagal', todo: 'dikembalikan ke belum' }[status];
   console.log(`  ${STATUS_MARK[status]} ${C.bold(task.code)} ${label} — ${task.title}`);
+  // Peringatan, bukan penolakan: urutannya tetap milikmu, tapi kamu berhak tahu
+  // kalau kamu baru saja melompatinya.
+  if (warning) console.log(`  ${C.yellow('!')} ${warning}`);
   console.log(C.dim(`  ${counts.done}/${counts.total} task selesai`));
 }
 
@@ -328,14 +331,17 @@ async function cmdPrompt(rest, flags) {
  * Task pertama yang siap dikerjakan: masih todo, dan seluruh dependensinya selesai.
  * Inilah yang menggantikan kebiasaan menyunting "T-01" di prompt pembuka dengan tangan.
  */
+// Kesiapan DIHITUNG SERVER dan dibaca apa adanya di sini.
+//
+// Dulu berkas ini menyalin ulang aturannya sendiri, sementara readyTasks() di
+// server/pipeline/graph.js diekspor dan diuji tapi tidak pernah dipanggil siapa
+// pun. Dua salinan aturan yang sama adalah dua salinan yang bisa berbeda — dan
+// layar tidak punya satu pun dari keduanya. Sekarang satu jawaban dipakai CLI,
+// papan Kanban, dan docs/09-roadmap.md.
 async function cmdNext(_rest, flags) {
   const planId = repoPlan(flags);
-  const { tasks } = await call('GET', `/api/plan/tasks/list?planId=${planId}`);
-  const status = new Map(tasks.map((t) => [t.code, t.status]));
-
-  const siap = tasks.filter(
-    (t) => t.status === 'todo' && (t.deps || []).every((d) => status.get(d) === 'done')
-  );
+  const { tasks, roadmap } = await call('GET', `/api/plan/tasks/list?planId=${planId}`);
+  const siap = tasks.filter((t) => t.ready);
 
   if (!siap.length) {
     const sisa = tasks.filter((t) => t.status === 'todo');
@@ -343,14 +349,27 @@ async function cmdNext(_rest, flags) {
     console.log(`\n  ${C.bold('Tidak ada task yang siap dikerjakan.')}`);
     console.log(`  ${sisa.length} task masih todo, tapi semuanya menunggu task lain:\n`);
     for (const t of sisa.slice(0, 5)) {
-      const blokir = (t.deps || []).filter((d) => status.get(d) !== 'done');
-      console.log(`    ${t.code} menunggu ${blokir.join(', ') || '(dependensi tidak dikenal)'}`);
+      console.log(`    ${t.code} menunggu ${(t.blockedBy || []).join(', ') || '(dependensi tidak dikenal)'}`);
     }
     console.log('');
     return;
   }
 
-  cetakPrompt(siap[0], readJson(REPO_CFG)?.name);
+  // Di antara yang sama-sama siap, dahulukan yang paling banyak membuka jalan.
+  // Itu pertanyaan yang benar saat kamu cuma sempat mengerjakan satu hal hari ini,
+  // dan jawabannya sudah dihitung roadmap.js.
+  const bobot = roadmap?.bobot || {};
+  const pilih = [...siap].sort((a, b) => (bobot[b.code] || 0) - (bobot[a.code] || 0))[0];
+
+  if (siap.length > 1) {
+    const n = bobot[pilih.code] || 0;
+    console.log(
+      C.dim(
+        `\n  ${siap.length} task siap; dipilih ${pilih.code}${n ? ` karena membuka ${n} task lain` : ''}.`
+      )
+    );
+  }
+  cetakPrompt(pilih, readJson(REPO_CFG)?.name);
 }
 
 function cmdWhoami() {

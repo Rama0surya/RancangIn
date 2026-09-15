@@ -86,6 +86,78 @@ export const MEMBACA = {
 /** Urutan tahap. Dipakai supaya hasil analisis selalu keluar berurutan. */
 export const URUTAN = Object.keys(MENULIS);
 
+/**
+ * Dokumen apa yang berubah kalau berkas ini ditulis ulang.
+ *
+ * `sections` hanya berarti untuk docs/02-prd.md. Kalau tidak disebut, seluruh
+ * bagian PRD dianggap berubah — itu yang benar untuk sunting manual, karena
+ * pengguna bisa menyentuh bagian mana pun di dalam satu kotak teks.
+ */
+export function dokumenDari(path, sections = null) {
+  switch (path) {
+    case 'docs/00-brief.md':
+      return ['brief'];
+    case 'docs/01-stack.md':
+      return ['stack'];
+    case 'docs/02-prd.md':
+      return (sections?.length ? sections : ['features', 'flows', 'schema', 'contract']).map((s) => `prd:${s}`);
+    case 'docs/03-tasks.md':
+      return ['tasks'];
+    case 'docs/04-audit.md':
+      return ['audit'];
+    case 'docs/06-design.md':
+      return ['design'];
+    case 'CLAUDE.md':
+      return ['agentkit'];
+    default:
+      // docs/00-status.md, docs/07-lock.md, docs/08-rincian.md, docs/tasks.json,
+      // docs/progress.md, docs/05-kickoff.md, AGENTS.md semuanya disusun KODE dari
+      // basis data. Menandai apa pun basi karena berkas turunan berubah akan
+      // memutar balik: ia berubah JUSTRU karena tahapnya baru saja dijalankan.
+      return [];
+  }
+}
+
+/**
+ * Tahap mana yang jadi basi kalau sekumpulan DOKUMEN berubah langsung — bukan
+ * karena sebuah tahap dijalankan ulang.
+ *
+ * Ini lubang yang ditutup: markStale() dulu hanya dipanggil dari alur "Minta
+ * perubahan". Tiga jalur lain menulis PRD tanpa menandai apa pun —
+ *
+ *   - tambalan :::prd-patch dari tab Chat,
+ *   - sunting manual di tab Dokumen (ada textarea dan tombol Simpan),
+ *   - pemulihan versi lama.
+ *
+ * Akibatnya terukur: PRD berubah sementara Audit, Task, dan Aturan Agent tetap
+ * terkunci dan tetap dianggap sejalan dengan PRD yang sudah bukan PRD itu lagi.
+ * Ini persis kelas kegagalan yang berkas ini dibangun untuk mencegah, dan ketiga
+ * jalur itu lewat di sampingnya.
+ *
+ * Tahap yang MENULIS dokumennya sendiri sengaja TIDAK ikut basi: setelah disunting
+ * tangan, dokumen itulah kebenarannya. Yang tidak bisa dipercaya lagi adalah semua
+ * yang membacanya.
+ */
+export function impactOfDocs(dokumen) {
+  const berubahDoc = new Set((dokumen || []).filter(Boolean));
+  if (!berubahDoc.size) return [];
+
+  const basi = new Set();
+  let lagi = true;
+  while (lagi) {
+    lagi = false;
+    for (const tahap of URUTAN) {
+      if (basi.has(tahap)) continue;
+      if ((MEMBACA[tahap] || []).some((d) => berubahDoc.has(d))) {
+        basi.add(tahap);
+        for (const w of MENULIS[tahap] || []) berubahDoc.add(w);
+        lagi = true;
+      }
+    }
+  }
+  return URUTAN.filter((t) => basi.has(t));
+}
+
 /** Buang apa pun yang bukan id tahap yang dikenal, tanpa duplikat. */
 export function normalizeEntry(raw) {
   const daftar = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];

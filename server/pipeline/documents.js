@@ -3,6 +3,8 @@
 
 import { all, get, run, tx, newId, nowIso } from '../db.js';
 import { interviewTranscript } from './interview.js';
+import { dokumenDari, impactOfDocs } from './change.js';
+import { markStale } from './change-store.js';
 
 export const ALLOWED_FILES = [
   // Vonis kesiapan, disusun kode dari basis data — lihat status.js. Ditaruh
@@ -18,6 +20,10 @@ export const ALLOWED_FILES = [
   'docs/07-lock.md',
   // Disusun kode dari basis data, bukan ditulis model — lihat breakdown.js.
   'docs/08-rincian.md',
+  // Urutan pengerjaan dalam bentuk gelombang, jalur kritis, dan tonggak per fitur.
+  // Disusun kode dari graf dependensi — lihat roadmap.js. Sebelumnya informasi ini
+  // hanya hidup sebagai gambar di layar dan tidak pernah sampai ke coding agent.
+  'docs/09-roadmap.md',
   'docs/tasks.json',
   'docs/progress.md',
   'CLAUDE.md',
@@ -148,7 +154,25 @@ export function restoreVersion(planId, versionId) {
   const versi = readVersion(planId, versionId);
   if (!versi) return null;
   writeDoc(planId, versi.path, versi.content, { source: 'restore', model: versi.model });
+  tandaiBasiSetelahSunting(planId, versi.path);
   return versi;
+}
+
+/**
+ * Tandai tahap yang jadi basi setelah sebuah dokumen disunting DI LUAR pipeline.
+ *
+ * Sengaja TIDAK dipanggil dari dalam writeDoc(). Tahap yang menulis dokumennya
+ * sendiri sudah punya pembukuannya sendiri di stages.js — memanggilnya di sana
+ * membuat tiap tahap menandai dirinya basi tepat setelah selesai dijalankan.
+ *
+ * Yang memanggil ini hanya tiga jalur sunting manusia: tambalan dari tab Chat,
+ * simpan di tab Dokumen, dan pemulihan versi lama.
+ *
+ * @param {string[]|null} sections bagian PRD yang berubah; null = seluruh bagian
+ * @returns {string[]} tahap yang baru ditandai basi
+ */
+export function tandaiBasiSetelahSunting(planId, path, sections = null) {
+  return markStale(planId, impactOfDocs(dokumenDari(path, sections)));
 }
 
 export function listDocs(planId) {

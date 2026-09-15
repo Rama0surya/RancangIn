@@ -29,7 +29,11 @@ export const BENTUK = {
   task: {
     label: 'task',
     teks: { title: 250, description: 4000, verify: 500 },
-    daftar: { files: [20, 200], deps: [30, 40], acceptance: [12, 300] },
+    // `read` ikut di sini sejak ia bisa disunting. Ia field yang paling menentukan
+    // biaya konteks coding agent, dan justru yang paling sering lahir kosong atau
+    // kelewat lebar — "seluruh PRD" pada tiap task berarti puluhan ribu token
+    // terbuang berkali-kali.
+    daftar: { files: [20, 200], deps: [30, 40], read: [12, 300], acceptance: [12, 300] },
     pilihan: {}
   }
 };
